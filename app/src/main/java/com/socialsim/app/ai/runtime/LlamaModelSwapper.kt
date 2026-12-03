@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 
@@ -38,15 +39,19 @@ class LlamaModelSwapper(
     }
 
     private val appContext = context.applicationContext
-    private val modelDirectory = File(appContext.filesDir, "models")
+
+    private val modelDirectory =
+        File(appContext.filesDir, "models")
 
     private val activityManager =
-        appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        appContext.getSystemService(Context.ACTIVITY_SERVICE)
+            as ActivityManager
 
     private val workerScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val requestQueue = Channel<SwapRequest>(Channel.UNLIMITED)
+    private val requestQueue =
+        Channel<SwapRequest>(Channel.UNLIMITED)
 
     private val closed = AtomicBoolean(false)
 
@@ -56,7 +61,7 @@ class LlamaModelSwapper(
     val status: StateFlow<LlamaRuntimeStatus> =
         mutableStatus.asStateFlow()
 
-    private var activeModelHandle: Long = 0L
+    private var activeModelHandle = 0L
     private var activeModelRole: ModelRole? = null
     private var activeModelPath: String? = null
     private var activeModelName: String? = null
@@ -87,12 +92,6 @@ class LlamaModelSwapper(
         }
     }
 
-    /**
-     * Submits a generation request.
-     *
-     * Requests are processed sequentially.
-     * Only one GGUF model can be active at a time.
-     */
     suspend fun generate(
         role: ModelRole,
         prompt: String,
@@ -103,7 +102,9 @@ class LlamaModelSwapper(
 
         if (closed.get()) {
             return Result.failure(
-                IllegalStateException("The model manager has been shut down.")
+                IllegalStateException(
+                    "The model manager has been shut down."
+                )
             )
         }
 
@@ -117,17 +118,22 @@ class LlamaModelSwapper(
 
         if (prompt.isBlank()) {
             return Result.failure(
-                IllegalArgumentException("The prompt cannot be empty.")
+                IllegalArgumentException(
+                    "The prompt cannot be empty."
+                )
             )
         }
 
         if (maxTokens < 1 || contextSize < 1 || threadCount < 1) {
             return Result.failure(
-                IllegalArgumentException("Invalid generation settings.")
+                IllegalArgumentException(
+                    "Invalid generation settings."
+                )
             )
         }
 
-        val completion = CompletableDeferred<Result<String>>()
+        val completion =
+            CompletableDeferred<Result<String>>()
 
         return try {
             requestQueue.send(
@@ -142,22 +148,20 @@ class LlamaModelSwapper(
             )
 
             completion.await()
+
         } catch (exception: Exception) {
             Result.failure(exception)
         }
     }
 
-    /**
-     * Adds an unload operation to the same queue.
-     * This ensures generation cannot overlap with unloading.
-     */
     suspend fun unloadActiveModel() {
 
         check(!closed.get()) {
             "The model manager has been shut down."
         }
 
-        val completion = CompletableDeferred<Unit>()
+        val completion =
+            CompletableDeferred<Unit>()
 
         requestQueue.send(
             SwapRequest.Unload(completion)
@@ -166,16 +170,14 @@ class LlamaModelSwapper(
         completion.await()
     }
 
-    /**
-     * Unloads the active model and shuts down the worker.
-     */
     suspend fun shutdown() {
 
         if (!closed.compareAndSet(false, true)) {
             return
         }
 
-        val completion = CompletableDeferred<Unit>()
+        val completion =
+            CompletableDeferred<Unit>()
 
         try {
             requestQueue.send(
@@ -183,6 +185,7 @@ class LlamaModelSwapper(
             )
 
             completion.await()
+
         } finally {
             requestQueue.close()
             workerScope.cancel()
@@ -196,33 +199,41 @@ class LlamaModelSwapper(
             when (request) {
 
                 is SwapRequest.Generate -> {
-                    try {
-                        val result = runCatching {
+
+                    val result = try {
+                        Result.success(
                             processGeneration(request)
-                        }
-
-                        request.completion.complete(result)
-
-                    } finally {
-                        // Continue processing the next queued request.
+                        )
+                    } catch (exception: Exception) {
+                        Result.failure(exception)
                     }
+
+                    request.completion.complete(result)
                 }
 
                 is SwapRequest.Unload -> {
+
                     try {
                         unloadActiveModelInternal()
                         request.completion.complete(Unit)
+
                     } catch (exception: Exception) {
-                        request.completion.completeExceptionally(exception)
+                        request.completion.completeExceptionally(
+                            exception
+                        )
                     }
                 }
 
                 is SwapRequest.Shutdown -> {
+
                     try {
                         unloadActiveModelInternal()
                         request.completion.complete(Unit)
+
                     } catch (exception: Exception) {
-                        request.completion.completeExceptionally(exception)
+                        request.completion.completeExceptionally(
+                            exception
+                        )
                     }
 
                     break
@@ -237,17 +248,15 @@ class LlamaModelSwapper(
 
         try {
 
-            val assignment =
-                assignmentStore.assignments.first()[request.role]
-                    ?: throw IllegalStateException(
-                        "No model has been assigned to ${request.role.displayName}."
-                    )
+            val assignments =
+                assignmentStore.assignments.first()
 
-            if (!request.role.usesGguf) {
-                throw IllegalArgumentException(
-                    "This role does not support GGUF models."
-                )
-            }
+            val assignment =
+                assignments[request.role]
+                    ?: throw IllegalStateException(
+                        "No model has been assigned to " +
+                            "${request.role.displayName}."
+                    )
 
             val expectedModelPath =
                 File(
@@ -255,7 +264,7 @@ class LlamaModelSwapper(
                     "model.gguf"
                 ).absolutePath
 
-            // Switch models only after unloading the previous model.
+            // Unload the previous model before switching roles.
             if (
                 activeModelHandle != 0L &&
                 (
@@ -266,7 +275,7 @@ class LlamaModelSwapper(
                 unloadActiveModelInternal()
             }
 
-            // Initialize the native runtime if necessary.
+            // Initialize the native library when needed.
             if (!LlamaCppBridge.isAvailable()) {
 
                 updateStatus(
@@ -277,11 +286,8 @@ class LlamaModelSwapper(
                 LlamaCppBridge.initialize().getOrThrow()
             }
 
-            // Reuse the already-loaded model for consecutive requests.
-            if (
-                activeModelHandle == 0L ||
-                activeModelRole != request.role
-            ) {
+            // Reuse the current model when the same role is requested.
+            if (activeModelHandle == 0L) {
 
                 updateStatus(
                     LlamaRuntimeState.LOADING_MODEL,
@@ -297,11 +303,13 @@ class LlamaModelSwapper(
 
                 checkAvailableMemory(localModelFile.length())
 
-                val handle = LlamaCppBridge.loadModel(
-                    absoluteModelPath = localModelFile.absolutePath,
-                    contextSize = request.contextSize,
-                    threadCount = request.threadCount
-                )
+                val handle =
+                    LlamaCppBridge.loadModel(
+                        absoluteModelPath =
+                            localModelFile.absolutePath,
+                        contextSize = request.contextSize,
+                        threadCount = request.threadCount
+                    )
 
                 if (handle == 0L) {
                     throw IllegalStateException(
@@ -327,11 +335,12 @@ class LlamaModelSwapper(
                 activeModelName
             )
 
-            val response = LlamaCppBridge.generate(
-                modelHandle = activeModelHandle,
-                prompt = request.prompt,
-                maxTokens = request.maxTokens
-            )
+            val response =
+                LlamaCppBridge.generate(
+                    modelHandle = activeModelHandle,
+                    prompt = request.prompt,
+                    maxTokens = request.maxTokens
+                )
 
             updateStatus(
                 LlamaRuntimeState.MODEL_LOADED,
@@ -345,7 +354,8 @@ class LlamaModelSwapper(
 
             updateStatus(
                 LlamaRuntimeState.ERROR,
-                exception.message ?: "An AI runtime error occurred.",
+                exception.message
+                    ?: "An AI runtime error occurred.",
                 activeModelName
             )
 
@@ -353,17 +363,14 @@ class LlamaModelSwapper(
         }
     }
 
-    /**
-     * Copies a selected document URI to private app storage.
-     * The original user-selected file is never modified or deleted.
-     */
     private fun copyModelIntoPrivateStorage(
         role: ModelRole,
         sourceUri: Uri,
         expectedSize: Long
     ): File {
 
-        val roleDirectory = File(modelDirectory, role.name)
+        val roleDirectory =
+            File(modelDirectory, role.name)
 
         if (!roleDirectory.exists() && !roleDirectory.mkdirs()) {
             throw IllegalStateException(
@@ -371,14 +378,19 @@ class LlamaModelSwapper(
             )
         }
 
-        val destination = File(roleDirectory, "model.gguf")
-        val sourceRecord = File(roleDirectory, "source.info")
-        val temporaryFile = File(roleDirectory, "model.gguf.part")
+        val destination =
+            File(roleDirectory, "model.gguf")
+
+        val sourceRecord =
+            File(roleDirectory, "source.info")
+
+        val temporaryFile =
+            File(roleDirectory, "model.gguf.part")
 
         val sourceDescription =
-            "${sourceUri}|${expectedSize}"
+            "$sourceUri|$expectedSize"
 
-        // Reuse a previously copied file only when its source record matches.
+        // Reuse a previously copied model if its source is unchanged.
         if (
             destination.exists() &&
             destination.length() > 0L &&
@@ -389,13 +401,16 @@ class LlamaModelSwapper(
             return destination
         }
 
-        val stat = StatFs(appContext.filesDir.absolutePath)
+        val stat =
+            StatFs(appContext.filesDir.absolutePath)
 
-        val availableDiskSpace = stat.availableBytes
+        val availableDiskSpace =
+            stat.availableBytes
 
         if (
             expectedSize > 0L &&
-            availableDiskSpace < expectedSize + MINIMUM_DISK_HEADROOM
+            availableDiskSpace <
+                expectedSize + MINIMUM_DISK_HEADROOM
         ) {
             throw IllegalStateException(
                 "Not enough free storage to copy this model. " +
@@ -407,22 +422,26 @@ class LlamaModelSwapper(
 
         try {
 
-            val input = appContext.contentResolver.openInputStream(sourceUri)
-                ?: throw IllegalStateException(
-                    "Android could not open the selected model file. " +
-                        "Please select it again."
-                )
+            val input =
+                appContext.contentResolver.openInputStream(sourceUri)
+                    ?: throw IllegalStateException(
+                        "Android could not open the selected model file. " +
+                            "Please select it again."
+                    )
 
             input.use { source ->
 
                 FileOutputStream(temporaryFile).use { output ->
 
-                    val buffer = ByteArray(BUFFER_SIZE)
+                    val buffer =
+                        ByteArray(BUFFER_SIZE)
+
                     var totalBytes = 0L
 
                     while (true) {
 
-                        val count = source.read(buffer)
+                        val count =
+                            source.read(buffer)
 
                         if (count == -1) {
                             break
@@ -436,7 +455,8 @@ class LlamaModelSwapper(
                             totalBytes > expectedSize
                         ) {
                             throw IllegalStateException(
-                                "The selected model is larger than its recorded size."
+                                "The selected model is larger than " +
+                                    "its recorded size."
                             )
                         }
                     }
@@ -448,7 +468,8 @@ class LlamaModelSwapper(
                         totalBytes != expectedSize
                     ) {
                         throw IllegalStateException(
-                            "The copied model size does not match the selected file."
+                            "The copied model size does not match " +
+                                "the selected file."
                         )
                     }
                 }
@@ -460,8 +481,10 @@ class LlamaModelSwapper(
                 )
             }
 
-            // Replace the previous local copy only after the new copy is valid.
-            if (destination.exists() && !destination.delete()) {
+            if (
+                destination.exists() &&
+                !destination.delete()
+            ) {
                 throw IllegalStateException(
                     "Could not replace the previous local model copy."
                 )
@@ -500,9 +523,11 @@ class LlamaModelSwapper(
         }
 
         return try {
+
             file.inputStream().use { input ->
 
-                val header = ByteArray(4)
+                val header =
+                    ByteArray(4)
 
                 if (input.read(header) != 4) {
                     return false
@@ -513,19 +538,16 @@ class LlamaModelSwapper(
                     header[2] == 'U'.code.toByte() &&
                     header[3] == 'F'.code.toByte()
             }
+
         } catch (exception: Exception) {
             false
         }
     }
 
-    /**
-     * Performs a conservative RAM check before loading a model.
-     *
-     * This is an estimate, not a guarantee against Android OOM termination.
-     */
     private fun checkAvailableMemory(modelSizeBytes: Long) {
 
-        val memoryInfo = ActivityManager.MemoryInfo()
+        val memoryInfo =
+            ActivityManager.MemoryInfo()
 
         activityManager.getMemoryInfo(memoryInfo)
 
@@ -537,12 +559,16 @@ class LlamaModelSwapper(
         }
 
         val estimatedModelMemory =
-            ceil(modelSizeBytes * MODEL_RAM_MULTIPLIER).toLong()
+            ceil(
+                modelSizeBytes.toDouble() *
+                    MODEL_RAM_MULTIPLIER
+            ).toLong()
 
         val requiredMemory =
             estimatedModelMemory + MINIMUM_RAM_HEADROOM
 
-        val availableMemory = memoryInfo.availMem
+        val availableMemory =
+            memoryInfo.availMem
 
         if (availableMemory < requiredMemory) {
 
@@ -552,12 +578,16 @@ class LlamaModelSwapper(
             val requiredGb =
                 requiredMemory.toDouble() / GIB.toDouble()
 
-            throw IllegalStateException(
-                "Not enough available RAM to safely load this model. " +
-                    "Available: %.2f GB. Estimated requirement: %.2f GB. " +
-                    "Close other apps or select a smaller model."
-                        .format(availableGb, requiredGb)
+            val message = String.format(
+                Locale.US,
+                "Not enough available RAM. Available: %.2f GB. " +
+                    "Estimated requirement: %.2f GB. " +
+                    "Close other apps or select a smaller model.",
+                availableGb,
+                requiredGb
             )
+
+            throw IllegalStateException(message)
         }
     }
 
@@ -567,7 +597,8 @@ class LlamaModelSwapper(
             return
         }
 
-        val previousName = activeModelName
+        val previousName =
+            activeModelName
 
         updateStatus(
             LlamaRuntimeState.UNLOADING,
@@ -575,17 +606,17 @@ class LlamaModelSwapper(
             previousName
         )
 
-        val handleToUnload = activeModelHandle
-
-        // Clear our references even if native unloading throws.
-        activeModelHandle = 0L
-        activeModelRole = null
-        activeModelPath = null
-        activeModelName = null
+        val handleToUnload =
+            activeModelHandle
 
         try {
 
             LlamaCppBridge.unloadModel(handleToUnload)
+
+            activeModelHandle = 0L
+            activeModelRole = null
+            activeModelPath = null
+            activeModelName = null
 
             updateStatus(
                 LlamaRuntimeState.READY,
@@ -596,7 +627,9 @@ class LlamaModelSwapper(
 
             updateStatus(
                 LlamaRuntimeState.ERROR,
-                exception.message ?: "Could not unload the active model."
+                exception.message
+                    ?: "Could not unload the active model.",
+                previousName
             )
 
             throw exception
@@ -609,18 +642,18 @@ class LlamaModelSwapper(
         modelName: String? = null
     ) {
 
-        mutableStatus.value = LlamaRuntimeStatus(
-            state = state,
-            message = message,
-            activeModelName = modelName
-        )
+        mutableStatus.value =
+            LlamaRuntimeStatus(
+                state = state,
+                message = message,
+                activeModelName = modelName
+            )
     }
 
     private fun defaultThreadCount(): Int {
 
-        return Runtime.getRuntime()
-            .availableProcessors()
-            .minus(1)
-            .coerceIn(1, MAX_DEFAULT_THREADS)
+        return (
+            Runtime.getRuntime().availableProcessors() - 1
+        ).coerceIn(1, MAX_DEFAULT_THREADS)
     }
 }
