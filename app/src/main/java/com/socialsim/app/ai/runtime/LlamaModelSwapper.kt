@@ -4,6 +4,11 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
+
+import com.socialsim.app.ai.model.ModelAssignmentStore
+import com.socialsim.app.ai.model.ModelRole
+import com.socialsim.app.ai.model.ModelFileValidator
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -264,7 +270,6 @@ class LlamaModelSwapper(
                     "model.gguf"
                 ).absolutePath
 
-            // Unload the previous model before switching roles.
             if (
                 activeModelHandle != 0L &&
                 (
@@ -275,7 +280,6 @@ class LlamaModelSwapper(
                 unloadActiveModelInternal()
             }
 
-            // Initialize the native library when needed.
             if (!LlamaCppBridge.isAvailable()) {
 
                 updateStatus(
@@ -286,7 +290,6 @@ class LlamaModelSwapper(
                 LlamaCppBridge.initialize().getOrThrow()
             }
 
-            // Reuse the current model when the same role is requested.
             if (activeModelHandle == 0L) {
 
                 updateStatus(
@@ -390,7 +393,6 @@ class LlamaModelSwapper(
         val sourceDescription =
             "$sourceUri|$expectedSize"
 
-        // Reuse a previously copied model if its source is unchanged.
         if (
             destination.exists() &&
             destination.length() > 0L &&
