@@ -42,14 +42,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.socialsim.app.ai.runtime.LocalDreamBridge
+import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.ProfileAppearanceRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
-import com.socialsim.app.data.repository.RoleplaySessionSummary
 import com.socialsim.app.data.repository.RoleplaySceneTurn
+import com.socialsim.app.data.repository.RoleplaySessionSummary
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -61,6 +66,26 @@ fun RoleplaySceneScreen(
     localDreamBridge: LocalDreamBridge,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current.applicationContext
+
+    val database = remember(context) {
+        AppDatabase.getDatabase(context)
+    }
+
+    val activeIdentityStore = remember(context, database) {
+        ActiveIdentityStore(
+            context = context,
+            accountDao = database.accountDao()
+        )
+    }
+
+    val profileAppearanceRepository = remember(context, database) {
+        ProfileAppearanceRepository(
+            context = context,
+            database = database
+        )
+    }
+
     val sessions by repository
         .observeSessions()
         .collectAsState(initial = emptyList())
@@ -113,6 +138,10 @@ fun RoleplaySceneScreen(
     }
 
     var isSavingImage by remember {
+        mutableStateOf(false)
+    }
+
+    var isLoadingImagePrompt by remember {
         mutableStateOf(false)
     }
 
@@ -321,20 +350,80 @@ fun RoleplaySceneScreen(
 
             OutlinedButton(
                 onClick = {
-                    imagePrompt = buildSceneImagePrompt(
-                        summary = selectedSession,
-                        turns = turns
-                    )
-                    imageCaption = ""
-                    generatedBitmap = null
-                    imageError = null
-                    postToCharacterProfile = false
-                    showImageDialog = true
+                    val summary = selectedSession
+
+                    scope.launch {
+                        isLoadingImagePrompt = true
+                        errorMessage = null
+                        imageError = null
+
+                        try {
+                            /*
+                             * Read the active identity at the moment the
+                             * image creator is opened. This ensures the
+                             * prompt uses the currently selected Main or
+                             * Alt account, rather than a previously cached
+                             * identity.
+                             */
+                            val activeAccountId =
+                                activeIdentityStore.activeAccountId.first()
+
+                            val activeAccount = activeAccountId?.let {
+                                database.accountDao().getById(it)
+                            }
+
+                            val userAppearance =
+                                activeAccountId?.let {
+                                    profileAppearanceRepository
+                                        .getAccountAppearanceDescription(it)
+                                }.orEmpty()
+
+                            /*
+                             * The accepted session identifies the exact
+                             * participating character. Do not infer the
+                             * character from the currently selected feed
+                             * account or from a display name.
+                             */
+                            val characterAppearance =
+                                profileAppearanceRepository
+                                    .getCharacterAppearanceDescription(
+                                        summary.session.characterId
+                                    )
+
+                            imagePrompt = buildSceneImagePrompt(
+                                summary = summary,
+                                turns = turns,
+                                userDisplayName =
+                                    activeAccount?.displayName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "The user",
+                                userAppearanceDescription =
+                                    userAppearance,
+                                characterAppearanceDescription =
+                                    characterAppearance
+                            )
+
+                            imageCaption = ""
+                            generatedBitmap = null
+                            imageError = null
+                            postToCharacterProfile = false
+                            showImageDialog = true
+                        } catch (exception: Exception) {
+                            errorMessage = exception.message
+                                ?: "Could not load the saved appearance descriptions."
+                        } finally {
+                            isLoadingImagePrompt = false
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !isBusy
+                enabled = !isBusy && !isLoadingImagePrompt
             ) {
-                Text("Create scene image")
+                if (isLoadingImagePrompt) {
+                    CircularProgressIndicator()
+                } else {
+                    Text("Create scene image")
+                }
             }
 
             imageFeedback?.let { message ->
@@ -514,6 +603,12 @@ fun RoleplaySceneScreen(
                     )
 
                     Text(
+                        text = "The prompt includes the saved written appearance descriptions for your active account and the participating character. You can edit the prompt before generating.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Text(
                         text = localDreamStatus.message,
                         style = MaterialTheme.typography.labelMedium
                     )
@@ -530,7 +625,7 @@ fun RoleplaySceneScreen(
                             Text("Image prompt")
                         },
                         minLines = 4,
-                        maxLines = 7,
+                        maxLines = 12,
                         enabled = !isGeneratingImage && !isSavingImage
                     )
 
@@ -730,32 +825,99 @@ fun RoleplaySceneScreen(
 
 private fun buildSceneImagePrompt(
     summary: RoleplaySessionSummary,
-    turns: List<RoleplaySceneTurn>
+    turns: List<RoleplaySceneTurn>,
+    userDisplayName: String,
+    userAppearanceDescription: String,
+    characterAppearanceDescription: String
 ): String {
     val latestCharacterTurn = turns.lastOrNull {
         it.speakerType == "CHARACTER"
     }
 
+    val latestUserTurn = turns.lastOrNull {
+        it.speakerType == "USER"
+    }
+
     return buildString {
         appendLine(
-            "A cinematic, detailed scene illustration for a roleplay."
+            "Create a cinematic, detailed scene illustration for a roleplay."
         )
+
         appendLine(
             "Activity or scenario: ${summary.session.activityScenario}."
         )
+
         appendLine(
             "Location: ${summary.session.location}."
         )
+
+        appendLine()
+        appendLine("PARTICIPANTS AND VISUAL APPEARANCE")
+
         appendLine(
-            "Main character: ${summary.characterName}."
+            "User participant: $userDisplayName."
         )
+
+        if (userAppearanceDescription.isNotBlank()) {
+            appendLine(
+                "User participant's saved visual appearance: " +
+                    userAppearanceDescription.trim()
+            )
+        } else {
+            appendLine(
+                "No written visual appearance description is saved for the user participant. " +
+                    "Use a natural, scene-appropriate appearance without assuming specific identifying features."
+            )
+        }
+
+        appendLine(
+            "AI character participant: ${summary.characterName}."
+        )
+
+        if (characterAppearanceDescription.isNotBlank()) {
+            appendLine(
+                "AI character's saved visual appearance: " +
+                    characterAppearanceDescription.trim()
+            )
+        } else {
+            appendLine(
+                "No written visual appearance description is saved for this AI character. " +
+                    "Use a natural, scene-appropriate appearance without assuming specific identifying features."
+            )
+        }
+
+        appendLine()
+        appendLine(
+            "Show these two participants as distinct people. " +
+                "Keep each participant's described visible features consistent. " +
+                "Do not transfer one participant's appearance details to the other."
+        )
+
+        if (
+            latestUserTurn != null &&
+            latestUserTurn.actions.isNotBlank()
+        ) {
+            appendLine(
+                "User participant's latest action: ${latestUserTurn.actions}."
+            )
+        }
+
+        if (
+            latestUserTurn != null &&
+            latestUserTurn.dialogue.isNotBlank()
+        ) {
+            appendLine(
+                "User participant's latest dialogue and scene context: " +
+                    latestUserTurn.dialogue
+            )
+        }
 
         if (
             latestCharacterTurn != null &&
             latestCharacterTurn.actions.isNotBlank()
         ) {
             appendLine(
-                "Character's current action: ${latestCharacterTurn.actions}."
+                "AI character's current action: ${latestCharacterTurn.actions}."
             )
         }
 
@@ -764,13 +926,17 @@ private fun buildSceneImagePrompt(
             latestCharacterTurn.dialogue.isNotBlank()
         ) {
             appendLine(
-                "Scene mood and context: ${latestCharacterTurn.dialogue}."
+                "AI character's latest dialogue and scene context: " +
+                    latestCharacterTurn.dialogue
             )
         }
 
+        appendLine()
         appendLine(
-            "Create a visually coherent moment that fits the scene."
+            "Create a visually coherent moment that fits the activity, location, " +
+                "current actions, and emotional tone of the roleplay."
         )
+
         appendLine(
             "No words, captions, watermarks, borders, or interface elements."
         )
