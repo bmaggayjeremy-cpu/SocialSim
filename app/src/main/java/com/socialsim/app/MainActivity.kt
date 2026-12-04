@@ -1,8 +1,12 @@
 package com.socialsim.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,16 +72,61 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
+    private val notificationPermissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) {
+            // The app continues normally if permission is denied.
+            // The user can enable notifications later in Android Settings.
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val database = AppDatabase.getDatabase(applicationContext)
+        requestNotificationPermissionIfNeeded()
+
+        val database = AppDatabase.getDatabase(
+            applicationContext
+        )
 
         setContent {
             SocialSimTheme {
                 SocialSimApp(database = database)
             }
         }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+
+        if (Build.VERSION.SDK_INT < 33) return
+
+        if (
+            checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val preferences = getSharedPreferences(
+            "socialsim_notification_permissions",
+            MODE_PRIVATE
+        )
+
+        val alreadyRequested = preferences.getBoolean(
+            "requested",
+            false
+        )
+
+        if (alreadyRequested) return
+
+        preferences.edit()
+            .putBoolean("requested", true)
+            .apply()
+
+        notificationPermissionLauncher.launch(
+            Manifest.permission.POST_NOTIFICATIONS
+        )
     }
 }
 
