@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import com.socialsim.app.ai.roleplay.InvitationDecisionEngine
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.repository.AccountOnboardingRepository
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
@@ -66,10 +68,10 @@ import com.socialsim.app.ui.screens.MessagesScreen
 import com.socialsim.app.ui.screens.ProfileScreen
 import com.socialsim.app.ui.screens.RelationshipManagementScreen
 import com.socialsim.app.ui.screens.RoleplaySceneScreen
+import com.socialsim.app.ui.screens.WelcomeScreen
 import com.socialsim.app.ui.theme.SocialSimTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -79,7 +81,6 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.RequestPermission()
         ) {
             // The app continues normally if permission is denied.
-            // The user can enable notifications later in Android Settings.
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,7 +100,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestNotificationPermissionIfNeeded() {
-
         if (Build.VERSION.SDK_INT < 33) return
 
         if (
@@ -155,6 +155,61 @@ private fun SocialSimApp(
             context = appContext,
             accountDao = database.accountDao()
         )
+    }
+
+    val onboardingRepository = remember(database) {
+        AccountOnboardingRepository(database)
+    }
+
+    val allAccounts by database.accountDao()
+        .getAll()
+        .collectAsState(initial = emptyList())
+
+    val activeAccountId by activeIdentityStore.activeAccountId
+        .collectAsState(initial = null)
+
+    val activeAccount = allAccounts.firstOrNull {
+        it.id == activeAccountId &&
+            activeIdentityStore.isSelectableIdentity(it)
+    }
+
+    var onboardingMessage by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    /**
+     * Seed the initial world once on app startup.
+     *
+     * The repository checks existing AI accounts and NPC characters
+     * before doing anything, so existing worlds are not duplicated.
+     */
+    LaunchedEffect(onboardingRepository) {
+        try {
+            onboardingRepository.ensureStarterWorld()
+            onboardingMessage = null
+        } catch (exception: Exception) {
+            onboardingMessage = exception.message
+                ?: "Starter NPC setup could not finish. You can retry by continuing from the welcome screen."
+        }
+    }
+
+    /**
+     * A saved Main or Alt identity enters the app.
+     * A missing, deleted, inactive, or AI identity sees the gate.
+     *
+     * There is intentionally no automatic fallback login.
+     */
+    if (activeAccount == null) {
+        WelcomeScreen(
+            accounts = allAccounts,
+            repository = onboardingRepository,
+            activeIdentityStore = activeIdentityStore,
+            startupMessage = onboardingMessage,
+            onAccountReady = {
+                onboardingMessage = null
+            }
+        )
+        return
     }
 
     val modelAssignmentStore = remember(appContext) {
@@ -288,36 +343,6 @@ private fun SocialSimApp(
         }
     }
 
-    LaunchedEffect(activeIdentityStore, database) {
-        val savedId = activeIdentityStore.activeAccountId.first()
-
-        val savedAccount = savedId?.let {
-            database.accountDao().getById(it)
-        }
-
-        if (
-            savedAccount == null ||
-            !activeIdentityStore.isSelectableIdentity(savedAccount)
-        ) {
-            val availableIdentities = database.accountDao()
-                .getActiveAccounts()
-                .first()
-                .filter(activeIdentityStore::isSelectableIdentity)
-
-            val preferredIdentity =
-                availableIdentities.firstOrNull { it.isMain }
-                    ?: availableIdentities.firstOrNull()
-
-            if (preferredIdentity != null) {
-                activeIdentityStore.setActiveAccount(
-                    preferredIdentity.id
-                )
-            } else {
-                activeIdentityStore.clearActiveAccount()
-            }
-        }
-    }
-
     var selectedTab by rememberSaveable {
         mutableStateOf(SocialTab.HOME)
     }
@@ -418,7 +443,6 @@ private fun SocialSimApp(
                 SocialTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = selectedTab == tab,
-
                         onClick = {
                             selectedTab = tab
                             showRoleplayScene = false
@@ -432,24 +456,20 @@ private fun SocialSimApp(
                                 editingCharacterId = null
                             }
                         },
-
                         icon = {
                             Icon(
                                 imageVector = tab.icon,
                                 contentDescription = tab.title
                             )
                         },
-
                         label = {
                             Text(tab.title)
                         },
-
                         alwaysShowLabel = true
                     )
                 }
             }
         }
-
     ) { innerPadding ->
 
         Box(
