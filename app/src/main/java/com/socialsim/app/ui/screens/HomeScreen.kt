@@ -1,6 +1,6 @@
 package com.socialsim.app.ui.screens
 
-import android.graphics.BitmapFactory
+import android.text.format.DateUtils
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,14 +9,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -30,17 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.graphics.BitmapFactory
 import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import java.text.DateFormat
 import java.util.Date
 
 @Composable
@@ -57,40 +60,53 @@ fun HomeScreen(
     val selectedAccountId = activeAccountIdValue.orEmpty()
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            top = 20.dp,
-            bottom = 24.dp
+            top = 12.dp,
+            bottom = 28.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item {
-            ScreenHeading(
-                title = "Home",
-                subtitle = "Public posts from your SocialSim world"
-            )
-        }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                ScreenHeading(
+                    title = "Home",
+                    subtitle = "Your SocialSim world"
+                )
 
-        item {
-            Text(
-                text = if (selectedAccountId.isBlank()) {
-                    "Select a Main or Alt identity in Profile before interacting."
-                } else {
-                    "Interacting as your selected Main/Alt identity."
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
+                Text(
+                    text = if (selectedAccountId.isBlank()) {
+                        "Select a Main or Alt identity in Profile before interacting."
+                    } else {
+                        "Interacting as your selected Main/Alt identity."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant
             )
         }
 
         if (feedPosts.isEmpty()) {
             item {
-                EmptySectionCard(
-                    title = "Your timeline is empty",
-                    description = "Public posts will appear here as soon as an account shares something."
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp)
+                ) {
+                    EmptySectionCard(
+                        title = "Your timeline is empty",
+                        description = "Public posts will appear here as soon as an account shares something."
+                    )
+                }
             }
         } else {
             items(
@@ -122,6 +138,10 @@ private fun FeedPostCard(
     val username = feedPost.authorCharacter?.username
         ?: feedPost.author?.username
         ?: "unknown"
+
+    val authorAccountId = feedPost.author?.id
+
+    val authorCharacterId = feedPost.authorCharacter?.id
 
     val likedFlow = remember(post.id, selectedAccountId) {
         if (selectedAccountId.isBlank()) {
@@ -159,107 +179,136 @@ private fun FeedPostCard(
         mutableStateOf<String?>(null)
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = displayName,
-                style = MaterialTheme.typography.titleMedium
+            SocialAvatar(
+                displayName = displayName,
+                accountId = authorAccountId,
+                characterId = authorCharacterId,
+                size = 46.dp
             )
 
-            Text(
-                text = "@$username",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Spacer(modifier = Modifier.width(10.dp))
 
-            if (post.content.isNotBlank()) {
-                Text(
-                    text = post.content,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            }
-
-            mediaBitmap?.let { bitmap ->
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "Post image",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    contentScale = ContentScale.Fit
-                )
-            }
-
-            Text(
-                text = "${post.postType} · ${formatPostDate(post.createdAt)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                TextButton(
-                    enabled = selectedAccountId.isNotBlank(),
-                    onClick = {
-                        coroutineScope.launch {
-                            try {
-                                postRepository.toggleLike(
-                                    postId = post.id,
-                                    accountId = selectedAccountId
-                                )
-                                statusMessage = null
-                            } catch (exception: Exception) {
-                                statusMessage = exception.message
-                                    ?: "Unable to update like."
-                            }
-                        }
-                    }
-                ) {
-                    Text(
-                        if (isLiked) {
-                            "Liked (${post.likeCount})"
-                        } else {
-                            "Like (${post.likeCount})"
-                        }
-                    )
-                }
-
-                TextButton(
-                    onClick = {
-                        showComments = !showComments
-                    }
-                ) {
-                    Text("Comments (${post.replyCount})")
-                }
-            }
-
-            statusMessage?.let { message ->
                 Text(
-                    text = message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
+                    text = displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-            }
 
-            if (showComments) {
-                CommentSection(
-                    parentPostId = post.id,
-                    postRepository = postRepository,
-                    selectedAccountId = selectedAccountId
+                Text(
+                    text = "@$username · ${formatRelativePostDate(post.createdAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
+
+        if (post.content.isNotBlank()) {
+            Text(
+                text = post.content,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        mediaBitmap?.let { bitmap ->
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Post image",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+                contentScale = ContentScale.Fit
+            )
+        }
+
+        Text(
+            text = post.postType,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            TextButton(
+                enabled = selectedAccountId.isNotBlank(),
+                onClick = {
+                    coroutineScope.launch {
+                        try {
+                            postRepository.toggleLike(
+                                postId = post.id,
+                                accountId = selectedAccountId
+                            )
+                            statusMessage = null
+                        } catch (exception: Exception) {
+                            statusMessage = exception.message
+                                ?: "Unable to update like."
+                        }
+                    }
+                }
+            ) {
+                Text(
+                    if (isLiked) {
+                        "Liked · ${post.likeCount}"
+                    } else {
+                        "Like · ${post.likeCount}"
+                    }
+                )
+            }
+
+            TextButton(
+                onClick = {
+                    showComments = !showComments
+                }
+            ) {
+                Text(
+                    if (showComments) {
+                        "Hide replies · ${post.replyCount}"
+                    } else {
+                        "Reply · ${post.replyCount}"
+                    }
+                )
+            }
+        }
+
+        statusMessage?.let { message ->
+            Text(
+                text = message,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        if (showComments) {
+            CommentSection(
+                parentPostId = post.id,
+                postRepository = postRepository,
+                selectedAccountId = selectedAccountId
+            )
+        }
     }
+
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant
+    )
 }
 
 @Composable
@@ -292,17 +341,18 @@ private fun CommentSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp),
+            .padding(top = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "Comments and replies",
-            style = MaterialTheme.typography.titleSmall
+            text = "Replies",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
         )
 
         if (comments.isEmpty()) {
             Text(
-                text = "No comments yet. Start the conversation.",
+                text = "No replies yet. Start the conversation.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -355,9 +405,9 @@ private fun CommentSection(
             label = {
                 Text(
                     if (replyTargetId == parentPostId) {
-                        "Write a comment"
-                    } else {
                         "Write a reply"
+                    } else {
+                        "Write a response"
                     }
                 )
             },
@@ -387,16 +437,17 @@ private fun CommentSection(
                         statusMessage = null
                     } catch (exception: Exception) {
                         statusMessage = exception.message
-                            ?: "Unable to publish comment."
+                            ?: "Unable to publish reply."
                     }
                 }
-            }
+            },
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 if (replyTargetId == parentPostId) {
-                    "Post comment"
-                } else {
                     "Post reply"
+                } else {
+                    "Send response"
                 }
             )
         }
@@ -432,17 +483,41 @@ private fun CommentRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp),
+            .padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(
-            text = "$displayName (@$username)",
-            style = MaterialTheme.typography.labelMedium
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SocialAvatar(
+                displayName = displayName,
+                accountId = comment.author?.id,
+                characterId = comment.authorCharacter?.id,
+                size = 34.dp
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                Text(
+                    text = "@$username",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         Text(
             text = comment.post.content,
-            style = MaterialTheme.typography.bodyMedium
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
         )
 
         TextButton(
@@ -471,16 +546,18 @@ private fun CommentRow(
 
                 Text(
                     text = reply.post.content,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
     }
 }
 
-private fun formatPostDate(timestamp: Long): String {
-    return DateFormat.getDateTimeInstance(
-        DateFormat.MEDIUM,
-        DateFormat.SHORT
-    ).format(Date(timestamp))
+private fun formatRelativePostDate(timestamp: Long): String {
+    return DateUtils.getRelativeTimeSpanString(
+        timestamp,
+        System.currentTimeMillis(),
+        DateUtils.MINUTE_IN_MILLIS
+    ).toString()
 }
