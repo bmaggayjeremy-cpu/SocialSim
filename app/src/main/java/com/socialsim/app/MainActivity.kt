@@ -47,6 +47,7 @@ import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.RelationshipRepository
+import com.socialsim.app.data.repository.RoleplaySceneRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
@@ -56,6 +57,7 @@ import com.socialsim.app.ui.screens.ManageScreen
 import com.socialsim.app.ui.screens.MessagesScreen
 import com.socialsim.app.ui.screens.ProfileScreen
 import com.socialsim.app.ui.screens.RelationshipManagementScreen
+import com.socialsim.app.ui.screens.RoleplaySceneScreen
 import com.socialsim.app.ui.theme.SocialSimTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +95,7 @@ private enum class SocialTab(
 private fun SocialSimApp(
     database: AppDatabase
 ) {
+
     val appContext = LocalContext.current.applicationContext
 
     val activeIdentityStore = remember(database, appContext) {
@@ -102,10 +105,6 @@ private fun SocialSimApp(
         )
     }
 
-    /*
-     * Shared local model runtime for invitation decisions.
-     * The runtime loads a model only when a character needs to respond.
-     */
     val modelAssignmentStore = remember(appContext) {
         ModelAssignmentStore(appContext)
     }
@@ -148,6 +147,18 @@ private fun SocialSimApp(
         llamaModelSwapper
     ) {
         InvitationDecisionEngine(
+            database = database,
+            promptBuilder = characterPromptBuilder,
+            modelSwapper = llamaModelSwapper
+        )
+    }
+
+    val roleplaySceneRepository = remember(
+        database,
+        characterPromptBuilder,
+        llamaModelSwapper
+    ) {
+        RoleplaySceneRepository(
             database = database,
             promptBuilder = characterPromptBuilder,
             modelSwapper = llamaModelSwapper
@@ -211,6 +222,7 @@ private fun SocialSimApp(
     }
 
     LaunchedEffect(activeIdentityStore, database) {
+
         val savedId = activeIdentityStore.activeAccountId.first()
 
         val savedAccount = savedId?.let {
@@ -221,6 +233,7 @@ private fun SocialSimApp(
             savedAccount == null ||
             !activeIdentityStore.isSelectableIdentity(savedAccount)
         ) {
+
             val availableIdentities = database.accountDao()
                 .getActiveAccounts()
                 .first()
@@ -231,7 +244,9 @@ private fun SocialSimApp(
                     ?: availableIdentities.firstOrNull()
 
             if (preferredIdentity != null) {
-                activeIdentityStore.setActiveAccount(preferredIdentity.id)
+                activeIdentityStore.setActiveAccount(
+                    preferredIdentity.id
+                )
             } else {
                 activeIdentityStore.clearActiveAccount()
             }
@@ -254,6 +269,10 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showRoleplayScene by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var editingCharacterId by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -262,15 +281,18 @@ private fun SocialSimApp(
         containerColor = MaterialTheme.colorScheme.background,
 
         floatingActionButton = {
+
             if (
                 selectedTab == SocialTab.MANAGE &&
                 !showCharacterCreator &&
                 !showAIModeration &&
                 !showRelationshipManagement
             ) {
+
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+
                     FloatingActionButton(
                         onClick = {
                             showAIModeration = true
@@ -287,19 +309,38 @@ private fun SocialSimApp(
                         Text("Relationships")
                     }
                 }
+
+            } else if (
+                selectedTab == SocialTab.MESSAGES &&
+                !showRoleplayScene
+            ) {
+
+                FloatingActionButton(
+                    onClick = {
+                        showRoleplayScene = true
+                    }
+                ) {
+                    Text("Roleplay")
+                }
             }
         },
 
         bottomBar = {
+
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
+
                 SocialTab.entries.forEach { tab ->
+
                     NavigationBarItem(
                         selected = selectedTab == tab,
 
                         onClick = {
+
                             selectedTab = tab
+
+                            showRoleplayScene = false
 
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
@@ -325,74 +366,93 @@ private fun SocialSimApp(
                 }
             }
         }
+
     ) { innerPadding ->
+
         Box(
             modifier = Modifier.padding(innerPadding)
         ) {
-            when (selectedTab) {
-                SocialTab.HOME -> HomeScreen(
-                    postRepository = postRepository,
-                    activeIdentityStore = activeIdentityStore
+
+            if (showRoleplayScene) {
+
+                RoleplaySceneScreen(
+                    repository = roleplaySceneRepository,
+                    onBack = {
+                        showRoleplayScene = false
+                    }
                 )
 
-                SocialTab.EXPLORE -> ExploreScreen(
-                    followRepository = followRepository,
-                    activeIdentityStore = activeIdentityStore
-                )
+            } else {
 
-                SocialTab.CREATE -> CreateScreen(
-                    postRepository = postRepository,
-                    activeIdentityStore = activeIdentityStore
-                )
+                when (selectedTab) {
 
-                SocialTab.MESSAGES -> MessagesScreen(
-                    repository = directMessageRepository,
-                    groupChatRepository = groupChatRepository,
-                    activeIdentityStore = activeIdentityStore
-                )
+                    SocialTab.HOME -> HomeScreen(
+                        postRepository = postRepository,
+                        activeIdentityStore = activeIdentityStore
+                    )
 
-                SocialTab.PROFILE -> ProfileScreen(
-                    activeIdentityStore = activeIdentityStore,
-                    activeAccountsFlow = database.accountDao().getActiveAccounts()
-                )
+                    SocialTab.EXPLORE -> ExploreScreen(
+                        followRepository = followRepository,
+                        activeIdentityStore = activeIdentityStore
+                    )
 
-                SocialTab.MANAGE -> {
-                    when {
-                        showRelationshipManagement -> {
-                            RelationshipManagementScreen(
-                                repository = relationshipRepository,
-                                onBack = {
-                                    showRelationshipManagement = false
-                                }
-                            )
-                        }
+                    SocialTab.CREATE -> CreateScreen(
+                        postRepository = postRepository,
+                        activeIdentityStore = activeIdentityStore
+                    )
 
-                        showAIModeration -> {
-                            AIModerationScreen(
-                                repository = majorAIModerationRepository,
-                                onBack = {
-                                    showAIModeration = false
-                                }
-                            )
-                        }
+                    SocialTab.MESSAGES -> MessagesScreen(
+                        repository = directMessageRepository,
+                        groupChatRepository = groupChatRepository,
+                        activeIdentityStore = activeIdentityStore
+                    )
 
-                        showCharacterCreator -> {
-                            CharacterCreatorScreen(
-                                characterId = editingCharacterId,
-                                onBack = {
-                                    showCharacterCreator = false
-                                    editingCharacterId = null
-                                }
-                            )
-                        }
+                    SocialTab.PROFILE -> ProfileScreen(
+                        activeIdentityStore = activeIdentityStore,
+                        activeAccountsFlow =
+                            database.accountDao().getActiveAccounts()
+                    )
 
-                        else -> {
-                            ManageScreen(
-                                onOpenCharacterCreator = { characterId ->
-                                    editingCharacterId = characterId
-                                    showCharacterCreator = true
-                                }
-                            )
+                    SocialTab.MANAGE -> {
+
+                        when {
+
+                            showRelationshipManagement -> {
+                                RelationshipManagementScreen(
+                                    repository = relationshipRepository,
+                                    onBack = {
+                                        showRelationshipManagement = false
+                                    }
+                                )
+                            }
+
+                            showAIModeration -> {
+                                AIModerationScreen(
+                                    repository = majorAIModerationRepository,
+                                    onBack = {
+                                        showAIModeration = false
+                                    }
+                                )
+                            }
+
+                            showCharacterCreator -> {
+                                CharacterCreatorScreen(
+                                    characterId = editingCharacterId,
+                                    onBack = {
+                                        showCharacterCreator = false
+                                        editingCharacterId = null
+                                    }
+                                )
+                            }
+
+                            else -> {
+                                ManageScreen(
+                                    onOpenCharacterCreator = { characterId ->
+                                        editingCharacterId = characterId
+                                        showCharacterCreator = true
+                                    }
+                                )
+                            }
                         }
                     }
                 }
