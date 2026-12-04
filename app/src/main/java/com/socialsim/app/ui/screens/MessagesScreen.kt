@@ -64,33 +64,47 @@ fun MessagesScreen(
                 Button(
                     onClick = { selectedSection = "DIRECT" },
                     modifier = Modifier.weight(1f)
-                ) { Text("Direct") }
+                ) {
+                    Text("Direct")
+                }
             } else {
                 OutlinedButton(
                     onClick = { selectedSection = "DIRECT" },
                     modifier = Modifier.weight(1f)
-                ) { Text("Direct") }
+                ) {
+                    Text("Direct")
+                }
             }
 
             if (selectedSection == "GROUPS") {
                 Button(
                     onClick = { selectedSection = "GROUPS" },
                     modifier = Modifier.weight(1f)
-                ) { Text("Groups") }
+                ) {
+                    Text("Groups")
+                }
             } else {
                 OutlinedButton(
                     onClick = { selectedSection = "GROUPS" },
                     modifier = Modifier.weight(1f)
-                ) { Text("Groups") }
+                ) {
+                    Text("Groups")
+                }
             }
         }
+
         MessagesHairline()
+
         when (selectedSection) {
             "GROUPS" -> GroupChatScreen(
                 repository = groupChatRepository,
                 activeIdentityStore = activeIdentityStore
             )
-            else -> DirectMessagesContent(repository, activeIdentityStore)
+
+            else -> DirectMessagesContent(
+                repository = repository,
+                activeIdentityStore = activeIdentityStore
+            )
         }
     }
 }
@@ -101,41 +115,119 @@ private fun DirectMessagesContent(
     activeIdentityStore: ActiveIdentityStore
 ) {
     val scope = rememberCoroutineScope()
-    val activeAccountId by activeIdentityStore.activeAccountId.collectAsState(initial = null)
-    val activeAccounts by repository.observeActiveAccounts().collectAsState(initial = emptyList())
-    val activeAccount = activeAccounts.firstOrNull { it.id == activeAccountId }
-    val recipients = activeAccounts.filter { it.id != activeAccountId }
+
+    val activeAccountId by activeIdentityStore.activeAccountId.collectAsState(
+        initial = null
+    )
+
+    val activeAccounts by repository.observeActiveAccounts().collectAsState(
+        initial = emptyList()
+    )
+
+    val activeAccount = activeAccounts.firstOrNull {
+        it.id == activeAccountId
+    }
+
+    val recipients = activeAccounts.filter {
+        it.id != activeAccountId
+    }
 
     val conversationsFlow = remember(activeAccountId) {
-        if (activeAccountId != null) repository.observeConversations(activeAccountId!!)
-        else flowOf(emptyList())
+        if (!activeAccountId.isNullOrBlank()) {
+            repository.observeConversations(activeAccountId!!)
+        } else {
+            flowOf(emptyList())
+        }
     }
-    val conversations by conversationsFlow.collectAsState(initial = emptyList())
 
-    var selectedConversationId by remember { mutableStateOf<String?>(null) }
-    var selectedRecipientId by remember { mutableStateOf("") }
-    var recipientMenuExpanded by remember { mutableStateOf(false) }
-    var messageText by remember { mutableStateOf("") }
-    var invitationActivity by remember { mutableStateOf("") }
-    var invitationLocation by remember { mutableStateOf("") }
-    var showInvitationForm by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf("") }
+    val conversations by conversationsFlow.collectAsState(
+        initial = emptyList()
+    )
+
+    var selectedConversationId by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var selectedRecipientId by remember {
+        mutableStateOf("")
+    }
+
+    var recipientMenuExpanded by remember {
+        mutableStateOf(false)
+    }
+
+    var messageText by remember {
+        mutableStateOf("")
+    }
+
+    var invitationActivity by remember {
+        mutableStateOf("")
+    }
+
+    var invitationLocation by remember {
+        mutableStateOf("")
+    }
+
+    var showInvitationForm by remember {
+        mutableStateOf(false)
+    }
+
+    var statusMessage by remember {
+        mutableStateOf("")
+    }
 
     val selectedConversation = conversations.firstOrNull {
         it.conversation.id == selectedConversationId
     }
-    val isAIConversation = selectedConversation?.otherAccount?.accountType
-        ?.trim()?.equals("AI", ignoreCase = true) == true
 
-    val messagesFlow = remember(selectedConversationId) {
-        if (selectedConversationId != null) repository.observeMessages(selectedConversationId!!)
-        else flowOf(emptyList())
+    val isAIConversation = selectedConversation
+        ?.otherAccount
+        ?.accountType
+        ?.trim()
+        ?.equals("AI", ignoreCase = true) == true
+
+    /*
+     * IMPORTANT:
+     *
+     * The active account ID is part of the remember key.
+     * When switching between MAIN and ALT, Compose creates
+     * a new message stream for the newly active identity.
+     *
+     * The repository also verifies that this account is a
+     * participant before returning any conversation messages.
+     */
+    val messagesFlow = remember(
+        selectedConversationId,
+        activeAccountId
+    ) {
+        val conversationId = selectedConversationId
+        val accountId = activeAccountId
+
+        if (
+            !conversationId.isNullOrBlank() &&
+            !accountId.isNullOrBlank()
+        ) {
+            repository.observeMessages(
+                conversationId = conversationId,
+                accountId = accountId
+            )
+        } else {
+            flowOf(emptyList())
+        }
     }
-    val messages by messagesFlow.collectAsState(initial = emptyList())
 
+    val messages by messagesFlow.collectAsState(
+        initial = emptyList()
+    )
+
+    /*
+     * Switching identities clears the currently selected
+     * conversation and any unsent message or invitation.
+     */
     LaunchedEffect(activeAccountId) {
         selectedConversationId = null
         selectedRecipientId = ""
+        recipientMenuExpanded = false
         messageText = ""
         invitationActivity = ""
         invitationLocation = ""
@@ -147,14 +239,22 @@ private fun DirectMessagesContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(
+                horizontal = 16.dp,
+                vertical = 14.dp
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (selectedConversationId == null) {
-            Text("Direct Messages", style = MaterialTheme.typography.headlineMedium)
             Text(
-                activeAccount?.let { "Sending as ${it.displayName}  @${it.username}" }
-                    ?: "Select a Main or Alt account to send messages.",
+                "Direct Messages",
+                style = MaterialTheme.typography.headlineMedium
+            )
+
+            Text(
+                activeAccount?.let {
+                    "Sending as ${it.displayName}  @${it.username}"
+                } ?: "Select a Main or Alt account to send messages.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -167,30 +267,52 @@ private fun DirectMessagesContent(
             } else {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant
+                    )
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("New message", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "New message",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+
                         OutlinedButton(
-                            onClick = { recipientMenuExpanded = true },
+                            onClick = {
+                                recipientMenuExpanded = true
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            val recipient = recipients.firstOrNull { it.id == selectedRecipientId }
-                            Text(recipient?.let { "${it.displayName}  @${it.username}" } ?: "Choose an account")
+                            val recipient = recipients.firstOrNull {
+                                it.id == selectedRecipientId
+                            }
+
+                            Text(
+                                recipient?.let {
+                                    "${it.displayName}  @${it.username}"
+                                } ?: "Choose an account"
+                            )
                         }
+
                         DropdownMenu(
                             expanded = recipientMenuExpanded,
-                            onDismissRequest = { recipientMenuExpanded = false }
+                            onDismissRequest = {
+                                recipientMenuExpanded = false
+                            }
                         ) {
                             recipients.forEach { account ->
                                 DropdownMenuItem(
                                     text = {
                                         Column {
                                             Text(account.displayName)
+
                                             Text(
                                                 "@${account.username} · ${account.accountType}",
                                                 style = MaterialTheme.typography.bodySmall,
@@ -205,28 +327,39 @@ private fun DirectMessagesContent(
                                 )
                             }
                         }
+
                         Button(
                             onClick = {
                                 scope.launch {
                                     try {
-                                        selectedConversationId = repository.openOrCreateDirectConversation(
-                                            senderAccountId = activeAccount.id,
-                                            recipientAccountId = selectedRecipientId
-                                        )
+                                        selectedConversationId =
+                                            repository.openOrCreateDirectConversation(
+                                                senderAccountId = activeAccount.id,
+                                                recipientAccountId = selectedRecipientId
+                                            )
+
                                         statusMessage = ""
                                     } catch (exception: Exception) {
-                                        statusMessage = exception.message ?: "Could not open this conversation."
+                                        statusMessage =
+                                            exception.message
+                                                ?: "Could not open this conversation."
                                     }
                                 }
                             },
                             enabled = selectedRecipientId.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Open conversation") }
+                        ) {
+                            Text("Open conversation")
+                        }
                     }
                 }
             }
 
-            Text("Your conversations", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Your conversations",
+                style = MaterialTheme.typography.titleLarge
+            )
+
             if (conversations.isEmpty()) {
                 EmptySectionCard(
                     title = "No direct conversations yet",
@@ -235,6 +368,7 @@ private fun DirectMessagesContent(
             } else {
                 conversations.forEach { item ->
                     val account = item.otherAccount
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -243,26 +377,43 @@ private fun DirectMessagesContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         SocialAvatar(
-                            displayName = account?.displayName ?: "Unknown account",
+                            displayName = account?.displayName
+                                ?: "Unknown account",
                             accountId = account?.id,
                             size = 48.dp
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
-                                account?.displayName ?: item.conversation.title.ifBlank { "Direct conversation" },
+                                account?.displayName
+                                    ?: item.conversation.title.ifBlank {
+                                        "Direct conversation"
+                                    },
                                 style = MaterialTheme.typography.titleMedium
                             )
+
                             Text(
-                                account?.let { "@${it.username}" } ?: "Account unavailable",
+                                account?.let {
+                                    "@${it.username}"
+                                } ?: "Account unavailable",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(onClick = {
-                            selectedConversationId = item.conversation.id
-                            statusMessage = ""
-                        }) { Text("Open") }
+
+                        OutlinedButton(
+                            onClick = {
+                                selectedConversationId = item.conversation.id
+                                statusMessage = ""
+                            }
+                        ) {
+                            Text("Open")
+                        }
                     }
+
                     MessagesHairline()
                 }
             }
@@ -273,32 +424,53 @@ private fun DirectMessagesContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 SocialAvatar(
-                    displayName = selectedConversation?.otherAccount?.displayName ?: "Conversation",
+                    displayName = selectedConversation
+                        ?.otherAccount
+                        ?.displayName ?: "Conversation",
                     accountId = selectedConversation?.otherAccount?.id,
                     size = 44.dp
                 )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        selectedConversation?.otherAccount?.displayName ?: "Direct conversation",
+                        selectedConversation
+                            ?.otherAccount
+                            ?.displayName ?: "Direct conversation",
                         style = MaterialTheme.typography.titleLarge
                     )
+
                     Text(
-                        selectedConversation?.otherAccount?.let { "@${it.username}" } ?: "",
+                        selectedConversation
+                            ?.otherAccount
+                            ?.let { "@${it.username}" } ?: "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                OutlinedButton(onClick = {
-                    selectedConversationId = null
-                    messageText = ""
-                    invitationActivity = ""
-                    invitationLocation = ""
-                    showInvitationForm = false
-                    statusMessage = ""
-                }) { Text("Back") }
+
+                OutlinedButton(
+                    onClick = {
+                        selectedConversationId = null
+                        messageText = ""
+                        invitationActivity = ""
+                        invitationLocation = ""
+                        showInvitationForm = false
+                        statusMessage = ""
+                    }
+                ) {
+                    Text("Back")
+                }
             }
+
             MessagesHairline()
-            Text("Messages", style = MaterialTheme.typography.titleMedium)
+
+            Text(
+                "Messages",
+                style = MaterialTheme.typography.titleMedium
+            )
 
             if (messages.isEmpty()) {
                 EmptySectionCard(
@@ -307,65 +479,129 @@ private fun DirectMessagesContent(
                 )
             } else {
                 messages.forEach { item ->
-                    val own = item.message.senderAccountId == activeAccountId
-                    val sender = item.sender ?: if (own) activeAccount else null
+                    val own =
+                        item.message.senderAccountId == activeAccountId
+
+                    val sender = item.sender ?: if (own) {
+                        activeAccount
+                    } else {
+                        null
+                    }
+
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         SocialAvatar(
-                            displayName = sender?.displayName ?: if (own) "You" else "Unknown",
+                            displayName = sender?.displayName
+                                ?: if (own) "You" else "Unknown",
                             accountId = sender?.id,
                             size = 38.dp
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    sender?.displayName ?: if (own) "You" else "Unknown account",
+                                    sender?.displayName
+                                        ?: if (own) "You" else "Unknown account",
                                     style = MaterialTheme.typography.labelLarge
                                 )
+
                                 Text(
-                                    sender?.let { "@${it.username}" } ?: if (own) "@you" else "@unknown",
+                                    sender?.let {
+                                        "@${it.username}"
+                                    } ?: if (own) "@you" else "@unknown",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
                                 Text(
-                                    "· ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(item.message.sentAt))}",
+                                    "· ${
+                                        DateFormat.getTimeInstance(
+                                            DateFormat.SHORT
+                                        ).format(Date(item.message.sentAt))
+                                    }",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (item.message.messageType.equals("EVENT_INVITATION", ignoreCase = true)) {
-                                val invitation = EventInvitationCodec.decodeOrNull(item.message.content)
+
+                            if (
+                                item.message.messageType.equals(
+                                    "EVENT_INVITATION",
+                                    ignoreCase = true
+                                )
+                            ) {
+                                val invitation =
+                                    EventInvitationCodec.decodeOrNull(
+                                        item.message.content
+                                    )
+
                                 if (invitation != null) {
-                                    Text("Event invitation", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text("Activity / scenario", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(invitation.activityScenario, style = MaterialTheme.typography.bodyLarge)
-                                    Text("Location", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(invitation.location, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "Event invitation",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+
+                                    Text(
+                                        "Activity / scenario",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    Text(
+                                        invitation.activityScenario,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+
+                                    Text(
+                                        "Location",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    Text(
+                                        invitation.location,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+
                                     Text(
                                         "Status: ${invitation.status}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.secondary
                                     )
                                 } else {
-                                    Text("This event invitation could not be displayed.", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "This event invitation could not be displayed.",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
                                 }
                             } else {
-                                Text(item.message.content, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    item.message.content,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
                             }
                         }
                     }
+
                     MessagesHairline()
                 }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
+
             if (isAIConversation) {
                 OutlinedButton(
                     onClick = {
@@ -374,43 +610,84 @@ private fun DirectMessagesContent(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (showInvitationForm) "Close event invitation" else "Send event invitation")
+                    Text(
+                        if (showInvitationForm) {
+                            "Close event invitation"
+                        } else {
+                            "Send event invitation"
+                        }
+                    )
                 }
+
                 if (showInvitationForm) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant
+                        )
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Event invitation", style = MaterialTheme.typography.titleMedium)
-                            Text("Invite this AI account to an activity or scenario.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Event invitation",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+
+                            Text(
+                                "Invite this AI account to an activity or scenario.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
                             OutlinedTextField(
                                 value = invitationActivity,
-                                onValueChange = { invitationActivity = it; statusMessage = "" },
+                                onValueChange = {
+                                    invitationActivity = it
+                                    statusMessage = ""
+                                },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Activity / scenario") },
-                                placeholder = { Text("Example: Go on a cafe date") },
+                                label = {
+                                    Text("Activity / scenario")
+                                },
+                                placeholder = {
+                                    Text("Example: Go on a cafe date")
+                                },
                                 minLines = 2,
                                 maxLines = 4
                             )
+
                             OutlinedTextField(
                                 value = invitationLocation,
-                                onValueChange = { invitationLocation = it; statusMessage = "" },
+                                onValueChange = {
+                                    invitationLocation = it
+                                    statusMessage = ""
+                                },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Location") },
-                                placeholder = { Text("Example: A cafe in the city") },
+                                label = {
+                                    Text("Location")
+                                },
+                                placeholder = {
+                                    Text("Example: A cafe in the city")
+                                },
                                 minLines = 1,
                                 maxLines = 2
                             )
+
                             Button(
                                 onClick = {
                                     val accountId = activeAccountId
                                     val conversationId = selectedConversationId
-                                    if (accountId != null && conversationId != null) {
+
+                                    if (
+                                        accountId != null &&
+                                        conversationId != null
+                                    ) {
                                         scope.launch {
                                             try {
                                                 repository.sendEventInvitation(
@@ -419,19 +696,26 @@ private fun DirectMessagesContent(
                                                     activityScenario = invitationActivity,
                                                     location = invitationLocation
                                                 )
+
                                                 invitationActivity = ""
                                                 invitationLocation = ""
                                                 showInvitationForm = false
                                                 statusMessage = "Event invitation sent."
                                             } catch (exception: Exception) {
-                                                statusMessage = exception.message ?: "Could not send this invitation."
+                                                statusMessage =
+                                                    exception.message
+                                                        ?: "Could not send this invitation."
                                             }
                                         }
                                     }
                                 },
-                                enabled = invitationActivity.isNotBlank() && invitationLocation.isNotBlank() && activeAccountId != null,
+                                enabled = invitationActivity.isNotBlank() &&
+                                    invitationLocation.isNotBlank() &&
+                                    activeAccountId != null,
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("Send invitation") }
+                            ) {
+                                Text("Send invitation")
+                            }
                         }
                     }
                 }
@@ -439,17 +723,27 @@ private fun DirectMessagesContent(
 
             OutlinedTextField(
                 value = messageText,
-                onValueChange = { messageText = it; statusMessage = "" },
+                onValueChange = {
+                    messageText = it
+                    statusMessage = ""
+                },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Write a message") },
+                label = {
+                    Text("Write a message")
+                },
                 minLines = 2,
                 maxLines = 5
             )
+
             Button(
                 onClick = {
                     val accountId = activeAccountId
                     val conversationId = selectedConversationId
-                    if (accountId != null && conversationId != null) {
+
+                    if (
+                        accountId != null &&
+                        conversationId != null
+                    ) {
                         scope.launch {
                             try {
                                 repository.sendTextMessage(
@@ -457,17 +751,23 @@ private fun DirectMessagesContent(
                                     senderAccountId = accountId,
                                     content = messageText
                                 )
+
                                 messageText = ""
                                 statusMessage = "Message sent."
                             } catch (exception: Exception) {
-                                statusMessage = exception.message ?: "Could not send this message."
+                                statusMessage =
+                                    exception.message
+                                        ?: "Could not send this message."
                             }
                         }
                     }
                 },
-                enabled = messageText.isNotBlank() && activeAccountId != null,
+                enabled = messageText.isNotBlank() &&
+                    activeAccountId != null,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Send message") }
+            ) {
+                Text("Send message")
+            }
         }
 
         if (statusMessage.isNotBlank()) {
@@ -477,6 +777,7 @@ private fun DirectMessagesContent(
                 style = MaterialTheme.typography.bodyMedium
             )
         }
+
         Spacer(modifier = Modifier.height(12.dp))
     }
 }
