@@ -11,17 +11,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
@@ -29,33 +25,25 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.repository.FollowRepository
+import com.socialsim.app.data.repository.ActiveIdentityStore
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
 fun ExploreScreen(
-    followRepository: FollowRepository
+    followRepository: FollowRepository,
+    activeIdentityStore: ActiveIdentityStore
 ) {
     val accounts by followRepository.activeAccounts
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var selectedAccountId by rememberSaveable {
-        mutableStateOf("")
-    }
+    val activeAccountIdValue by activeIdentityStore.activeAccountId
+        .collectAsStateWithLifecycle(initialValue = null)
 
-    var accountMenuExpanded by remember {
-        mutableStateOf(false)
-    }
+    val selectedAccountId = activeAccountIdValue.orEmpty()
 
     var statusMessage by remember {
         mutableStateOf<String?>(null)
-    }
-
-    LaunchedEffect(accounts) {
-        if (accounts.none { it.id == selectedAccountId }) {
-            selectedAccountId = accounts.firstOrNull { it.isMain }?.id
-                ?: accounts.firstOrNull()?.id.orEmpty()
-        }
     }
 
     val selectedAccount = accounts.firstOrNull {
@@ -114,44 +102,11 @@ fun ExploreScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Explore as",
+                    text = selectedAccount?.let {
+                        "Exploring as ${it.displayName} (@${it.username})"
+                    } ?: "Select a Main or Alt identity in Profile first.",
                     style = MaterialTheme.typography.labelMedium
                 )
-
-                OutlinedButton(
-                    onClick = {
-                        accountMenuExpanded = true
-                    },
-                    enabled = accounts.isNotEmpty()
-                ) {
-                    Text(
-                        selectedAccount?.let {
-                            "${it.displayName} (@${it.username})"
-                        } ?: "No active account"
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = accountMenuExpanded,
-                    onDismissRequest = {
-                        accountMenuExpanded = false
-                    }
-                ) {
-                    accounts.forEach { account ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${account.displayName} (@${account.username})"
-                                )
-                            },
-                            onClick = {
-                                selectedAccountId = account.id
-                                accountMenuExpanded = false
-                                statusMessage = null
-                            }
-                        )
-                    }
-                }
 
                 if (selectedAccount != null) {
                     Card(
@@ -203,8 +158,8 @@ fun ExploreScreen(
         if (selectedAccount == null) {
             item {
                 EmptySectionCard(
-                    title = "No active account",
-                    description = "Create or activate an account before following other accounts."
+                    title = "No active identity",
+                    description = "Choose a Main or Alt identity in Profile before following other accounts."
                 )
             }
         } else {
