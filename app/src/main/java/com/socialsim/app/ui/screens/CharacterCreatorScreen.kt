@@ -2,6 +2,7 @@ package com.socialsim.app.ui.screens
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -27,14 +29,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.socialsim.app.ai.importer.CharacterImportParser
 import com.socialsim.app.ai.importer.CharacterImportValidator
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
+import com.socialsim.app.data.repository.CharacterHandleRepository
 import com.socialsim.app.data.repository.CharacterRepository
+import com.socialsim.app.data.repository.ProfileAppearanceRepository
 import com.socialsim.app.data.validation.CharacterValidator
+import com.socialsim.app.ui.components.ProfilePicturePreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,63 +54,61 @@ fun CharacterCreatorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val repository = remember(context) {
-        val database = AppDatabase.getDatabase(context)
+    val database = remember(context) {
+        AppDatabase.getDatabase(context)
+    }
 
+    val characterRepository = remember(database) {
         CharacterRepository(
             characterDao = database.characterDao(),
             snapshotDao = database.characterSnapshotDao()
         )
     }
 
+    val handleRepository = remember(database) {
+        CharacterHandleRepository(database)
+    }
+
+    val appearanceRepository = remember(context, database) {
+        ProfileAppearanceRepository(context, database)
+    }
+
     var isMajorCharacter by remember(characterId) {
         mutableStateOf(true)
     }
-
     var username by remember(characterId) {
         mutableStateOf("")
     }
-
     var displayName by remember(characterId) {
         mutableStateOf("")
     }
-
     var age by remember(characterId) {
         mutableStateOf("18")
     }
-
     var bio by remember(characterId) {
         mutableStateOf("")
     }
-
     var gender by remember(characterId) {
         mutableStateOf("")
     }
-
     var sexuality by remember(characterId) {
         mutableStateOf("")
     }
-
     var maritalStatus by remember(characterId) {
         mutableStateOf("")
     }
-
     var personality by remember(characterId) {
         mutableStateOf("")
     }
-
     var background by remember(characterId) {
         mutableStateOf("")
     }
-
     var likes by remember(characterId) {
         mutableStateOf("")
     }
-
     var dislikes by remember(characterId) {
         mutableStateOf("")
     }
-
     var additionalTraits by remember(characterId) {
         mutableStateOf("")
     }
@@ -114,31 +116,51 @@ fun CharacterCreatorScreen(
     var originalCharacter by remember(characterId) {
         mutableStateOf<CharacterEntity?>(null)
     }
+    var newlyCreatedCharacterId by remember(characterId) {
+        mutableStateOf<String?>(null)
+    }
+    var needsCreationSnapshot by remember(characterId) {
+        mutableStateOf(false)
+    }
+
+    var selectedProfileUri by remember(characterId) {
+        mutableStateOf<Uri?>(null)
+    }
+    var existingProfileImagePath by remember(characterId) {
+        mutableStateOf<String?>(null)
+    }
+    var visualAppearance by remember(characterId) {
+        mutableStateOf("")
+    }
 
     var isLoading by remember(characterId) {
         mutableStateOf(characterId != null)
     }
-
     var isSaving by remember {
         mutableStateOf(false)
     }
-
     var isImporting by remember {
         mutableStateOf(false)
     }
-
     var message by remember {
         mutableStateOf<String?>(null)
     }
-
     var importNotice by remember {
         mutableStateOf<String?>(null)
+    }
+
+    val profilePicturePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            selectedProfileUri = uri
+            message = null
+        }
     }
 
     val importPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-
         if (uri != null) {
             scope.launch {
                 isImporting = true
@@ -148,9 +170,7 @@ fun CharacterCreatorScreen(
                 try {
                     val fileName = context.contentResolver.query(
                         uri,
-                        arrayOf(
-                            android.provider.OpenableColumns.DISPLAY_NAME
-                        ),
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
                         null,
                         null,
                         null
@@ -190,7 +210,6 @@ fun CharacterCreatorScreen(
                         likes = imported.likes
                         dislikes = imported.dislikes
                         additionalTraits = imported.additionalTraits
-
                         isMajorCharacter = true
 
                         importNotice = buildString {
@@ -201,15 +220,12 @@ fun CharacterCreatorScreen(
 
                             if (validation.warnings.isNotEmpty()) {
                                 append("\n\n")
-                                append(
-                                    validation.warnings.joinToString("\n")
-                                )
+                                append(validation.warnings.joinToString("\n"))
                             }
                         }
 
                         message = null
                     }
-
                 } catch (exception: Exception) {
                     importNotice = null
                     message = exception.message
@@ -224,13 +240,13 @@ fun CharacterCreatorScreen(
     LaunchedEffect(characterId) {
         if (characterId != null) {
             try {
-                val character = repository.getCharacter(characterId)
+                val character =
+                    characterRepository.getCharacter(characterId)
 
                 if (character == null) {
                     message = "This character could not be found."
                 } else {
                     originalCharacter = character
-
                     isMajorCharacter = character.isMajorCharacter
                     username = character.username
                     displayName = character.displayName
@@ -244,8 +260,17 @@ fun CharacterCreatorScreen(
                     likes = character.likes
                     dislikes = character.dislikes
                     additionalTraits = character.additionalTraits
-                }
 
+                    existingProfileImagePath =
+                        appearanceRepository.getCharacterProfileImagePath(
+                            character.id
+                        )
+
+                    visualAppearance =
+                        appearanceRepository.getCharacterAppearanceDescription(
+                            character.id
+                        )
+                }
             } catch (exception: Exception) {
                 message = exception.message
                     ?: "Could not load this character."
@@ -294,19 +319,12 @@ fun CharacterCreatorScreen(
             "Technology, gaming, music, and spending time with friends"
         )
 
-        val name = names.random()
-
-        displayName = name
+        displayName = names.random()
         username = "character_${UUID.randomUUID().toString().take(6)}"
         age = Random.nextInt(18, 36).toString()
         bio = "Just someone looking for new experiences and meaningful connections."
 
-        gender = listOf(
-            "Woman",
-            "Man",
-            "Non-binary"
-        ).random()
-
+        gender = listOf("Woman", "Man", "Non-binary").random()
         sexuality = listOf(
             "Straight",
             "Bisexual",
@@ -315,7 +333,6 @@ fun CharacterCreatorScreen(
             "Pansexual",
             "Prefer not to say"
         ).random()
-
         maritalStatus = listOf(
             "Single",
             "In a relationship",
@@ -364,7 +381,9 @@ fun CharacterCreatorScreen(
             return
         }
 
-        if (characterId != null && originalCharacter == null) {
+        val targetId = characterId ?: newlyCreatedCharacterId
+
+        if (targetId != null && originalCharacter == null) {
             message =
                 "The original character could not be loaded. Nothing was saved."
             return
@@ -375,7 +394,9 @@ fun CharacterCreatorScreen(
             message = "Saving character..."
 
             try {
-                val character = if (characterId == null) {
+                val isFirstCreation = targetId == null
+
+                val character = if (targetId == null) {
                     CharacterEntity(
                         username = username.trim(),
                         displayName = displayName.trim(),
@@ -409,33 +430,46 @@ fun CharacterCreatorScreen(
                     )
                 }
 
-                if (characterId == null) {
-                    repository.createCharacter(character)
-
-                    repository.saveCreationSnapshot(
-                        characterId = character.id,
-                        snapshotJson = createCharacterSnapshot(character)
-                    )
+                if (isFirstCreation) {
+                    handleRepository.createCharacter(character)
+                    newlyCreatedCharacterId = character.id
+                    needsCreationSnapshot = true
                 } else {
-                    repository.updateCharacter(character)
+                    handleRepository.updateCharacter(character)
+                }
+
+                val savedCharacter =
+                    appearanceRepository.saveCharacterProfile(
+                        characterId = character.id,
+                        photoUri = selectedProfileUri,
+                        appearanceDescription = visualAppearance
+                    )
+
+                selectedProfileUri = null
+                existingProfileImagePath =
+                    appearanceRepository.getCharacterProfileImagePath(
+                        character.id
+                    )
+
+                val freshCharacter =
+                    database.characterDao().getById(character.id)
+                        ?: savedCharacter
+
+                originalCharacter = freshCharacter
+
+                if (needsCreationSnapshot) {
+                    characterRepository.saveCreationSnapshot(
+                        characterId = freshCharacter.id,
+                        snapshotJson = createCharacterSnapshot(freshCharacter)
+                    )
+                    needsCreationSnapshot = false
                 }
 
                 isSaving = false
                 onBack()
-
             } catch (exception: Exception) {
-                val errorText = exception.message.orEmpty()
-
-                message = if (
-                    errorText.contains("unique", ignoreCase = true) ||
-                    errorText.contains("constraint", ignoreCase = true)
-                ) {
-                    "That username is already in use. Please choose another."
-                } else {
-                    exception.message
-                        ?: "Could not save this character."
-                }
-
+                message = exception.message
+                    ?: "Could not save this character."
                 isSaving = false
             }
         }
@@ -451,7 +485,6 @@ fun CharacterCreatorScreen(
             CircularProgressIndicator()
             Text("Loading character...")
         }
-
         return
     }
 
@@ -462,7 +495,6 @@ fun CharacterCreatorScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-
         ScreenHeading(
             title = if (characterId == null) {
                 "Create Character"
@@ -472,7 +504,7 @@ fun CharacterCreatorScreen(
             subtitle = "Build a character for your SocialSim world"
         )
 
-        if (characterId == null) {
+        if (characterId == null && newlyCreatedCharacterId == null) {
             Text(
                 text = "Import an existing character",
                 style = MaterialTheme.typography.titleMedium
@@ -510,9 +542,9 @@ fun CharacterCreatorScreen(
                 CircularProgressIndicator()
             }
 
-            if (importNotice != null) {
+            importNotice?.let {
                 Text(
-                    text = importNotice ?: "",
+                    text = it,
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -573,6 +605,12 @@ fun CharacterCreatorScreen(
             singleLine = true
         )
 
+        Text(
+            text = "Use a unique handle: lowercase letters, numbers, dots, or underscores. Up to 15 characters.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
         CreatorField(
             label = "Display name",
             value = displayName,
@@ -593,6 +631,55 @@ fun CharacterCreatorScreen(
             value = bio,
             onValueChange = { bio = it },
             minLines = 2
+        )
+
+        Text(
+            text = "Profile picture",
+            style = MaterialTheme.typography.titleLarge
+        )
+
+        ProfilePicturePreview(
+            displayName = displayName,
+            imageUri = selectedProfileUri,
+            imagePath = existingProfileImagePath
+        )
+
+        OutlinedButton(
+            onClick = {
+                profilePicturePicker.launch(
+                    PickVisualMediaRequest(
+                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isSaving && !isImporting
+        ) {
+            Text(
+                if (selectedProfileUri != null || existingProfileImagePath != null) {
+                    "Choose a Different Picture"
+                } else {
+                    "Choose Profile Picture"
+                }
+            )
+        }
+
+        Text(
+            text = "Visual appearance",
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        CreatorField(
+            label = "Describe how this character looks",
+            value = visualAppearance,
+            onValueChange = { visualAppearance = it },
+            minLines = 3
+        )
+
+        Text(
+            text = "Write details such as hair, eyes, face, clothing style, and other visible features. This description is saved privately and can be used later when Local Dream creates roleplay images.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Text(
@@ -663,11 +750,6 @@ fun CharacterCreatorScreen(
             minLines = 3
         )
 
-        Text(
-            text = "Profile picture attachment will be connected in a later batch.",
-            style = MaterialTheme.typography.bodySmall
-        )
-
         OutlinedButton(
             onClick = { randomizeCharacter() },
             modifier = Modifier.fillMaxWidth(),
@@ -676,9 +758,9 @@ fun CharacterCreatorScreen(
             Text("Randomize Character")
         }
 
-        if (message != null) {
+        message?.let {
             Text(
-                text = message ?: "",
+                text = it,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium
             )
