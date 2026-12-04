@@ -44,10 +44,11 @@ class AutonomySettingsStore(
         private val CATCH_UP_ENABLED =
             booleanPreferencesKey("catch_up_enabled")
 
-        private val MAX_CATCH_UP_HOURS =
+        // Preference keys use distinct names from the numeric limits.
+        private val MAX_CATCH_UP_HOURS_KEY =
             intPreferencesKey("max_catch_up_hours")
 
-        private val MAX_ACTIONS_PER_CYCLE =
+        private val MAX_ACTIONS_PER_CYCLE_KEY =
             intPreferencesKey("max_actions_per_cycle")
     }
 
@@ -70,10 +71,10 @@ class AutonomySettingsStore(
                     preferences[CATCH_UP_ENABLED] ?: true,
 
                 maxCatchUpHours =
-                    preferences[MAX_CATCH_UP_HOURS] ?: 24,
+                    preferences[MAX_CATCH_UP_HOURS_KEY] ?: 24,
 
                 maxActionsPerCycle =
-                    preferences[MAX_ACTIONS_PER_CYCLE] ?: 3
+                    preferences[MAX_ACTIONS_PER_CYCLE_KEY] ?: 3
             )
         }
 
@@ -112,7 +113,6 @@ class AutonomySettingsStore(
      * Accepted range: 15 minutes to 24 hours.
      */
     suspend fun setIntervalMinutes(minutes: Int) {
-
         require(
             minutes in MIN_INTERVAL_MINUTES..MAX_INTERVAL_MINUTES
         ) {
@@ -139,7 +139,6 @@ class AutonomySettingsStore(
      * Accepted range: 1 hour to 7 days.
      */
     suspend fun setMaxCatchUpHours(hours: Int) {
-
         require(
             hours in MIN_CATCH_UP_HOURS..MAX_CATCH_UP_HOURS
         ) {
@@ -147,7 +146,7 @@ class AutonomySettingsStore(
         }
 
         context.socialSimAutonomyDataStore.edit { preferences ->
-            preferences[MAX_CATCH_UP_HOURS] = hours
+            preferences[MAX_CATCH_UP_HOURS_KEY] = hours
         }
     }
 
@@ -158,7 +157,6 @@ class AutonomySettingsStore(
      * Accepted range: 1 to 20 actions.
      */
     suspend fun setMaxActionsPerCycle(maximum: Int) {
-
         require(
             maximum in MIN_ACTIONS_PER_CYCLE..MAX_ACTIONS_PER_CYCLE
         ) {
@@ -166,7 +164,7 @@ class AutonomySettingsStore(
         }
 
         context.socialSimAutonomyDataStore.edit { preferences ->
-            preferences[MAX_ACTIONS_PER_CYCLE] = maximum
+            preferences[MAX_ACTIONS_PER_CYCLE_KEY] = maximum
         }
     }
 
@@ -188,8 +186,7 @@ class AutonomySettingsStore(
             "character_${characterId}_autonomy_enabled"
         )
 
-        return context.socialSimAutonomyDataStore.data.map {
-            preferences ->
+        return context.socialSimAutonomyDataStore.data.map { preferences ->
             preferences[key] ?: true
         }
     }
