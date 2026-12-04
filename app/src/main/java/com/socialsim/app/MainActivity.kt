@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.PostRepository
@@ -119,6 +120,12 @@ private fun SocialSimApp(
             characterDao = database.characterDao(),
             relationshipDao = database.relationshipDao(),
             memoryDao = database.memoryDao()
+        )
+    }
+
+    val directMessageRepository = remember(database) {
+        DirectMessageRepository(
+            database = database
         )
     }
 
@@ -257,7 +264,10 @@ private fun SocialSimApp(
                     activeIdentityStore = activeIdentityStore
                 )
 
-                SocialTab.MESSAGES -> MessagesScreen()
+                SocialTab.MESSAGES -> MessagesScreen(
+                    repository = directMessageRepository,
+                    activeIdentityStore = activeIdentityStore
+                )
 
                 SocialTab.PROFILE -> ProfileScreen(
                     activeIdentityStore = activeIdentityStore,
