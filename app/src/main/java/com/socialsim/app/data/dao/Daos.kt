@@ -122,6 +122,9 @@ interface MemoryDao {
     @Query("DELETE FROM memories WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM memories WHERE characterId = :characterId")
+    suspend fun deleteAllForCharacter(characterId: String)
+
     @Query("DELETE FROM memories WHERE characterId = :characterId AND memoryType = :type")
     suspend fun deleteByType(characterId: String, type: String)
 
@@ -154,6 +157,12 @@ interface RelationshipDao {
 
     @Query("DELETE FROM relationships WHERE fromCharacterId = :fromId AND toCharacterId = :toId")
     suspend fun deleteBetween(fromId: String, toId: String)
+
+    @Query("SELECT * FROM relationships WHERE fromCharacterId = :characterId OR toCharacterId = :characterId")
+    suspend fun getInvolvingCharacter(characterId: String): List<RelationshipEntity>
+
+    @Query("DELETE FROM relationships WHERE fromCharacterId = :characterId OR toCharacterId = :characterId")
+    suspend fun deleteInvolvingCharacter(characterId: String)
 }
 
 // =====================================================
