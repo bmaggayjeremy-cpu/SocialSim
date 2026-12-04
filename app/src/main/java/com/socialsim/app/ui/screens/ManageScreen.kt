@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -20,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +47,7 @@ import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.repository.CharacterRepository
+import com.socialsim.app.data.repository.CharacterSnapshotRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -58,6 +61,18 @@ fun ManageScreen(
     val scope = rememberCoroutineScope()
 
     var showMemoryManagement by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var resetDialogCharacter by remember {
+        mutableStateOf<CharacterEntity?>(null)
+    }
+
+    var resetResultMessage by remember {
+        mutableStateOf("")
+    }
+
+    var showResetResult by rememberSaveable {
         mutableStateOf(false)
     }
 
@@ -76,13 +91,19 @@ fun ManageScreen(
         LocalDreamBridge()
     }
 
-    val characterRepository = remember(context) {
-        val database = AppDatabase.getDatabase(context)
+    val database = remember(context) {
+        AppDatabase.getDatabase(context)
+    }
 
+    val characterRepository = remember(database) {
         CharacterRepository(
             characterDao = database.characterDao(),
             snapshotDao = database.characterSnapshotDao()
         )
+    }
+
+    val characterSnapshotRepository = remember(database) {
+        CharacterSnapshotRepository(database)
     }
 
     val characters by characterRepository.allCharacters.collectAsState(
@@ -275,6 +296,9 @@ fun ManageScreen(
                             character = character,
                             onEdit = {
                                 onOpenCharacterCreator(character.id)
+                            },
+                            onReset = {
+                                resetDialogCharacter = character
                             }
                         )
                     }
@@ -567,13 +591,88 @@ fun ManageScreen(
                 }
             }
         }
+
+        resetDialogCharacter?.let { character ->
+            AlertDialog(
+                onDismissRequest = {
+                    resetDialogCharacter = null
+                },
+                title = {
+                    Text("Reset ${character.displayName}?")
+                },
+                text = {
+                    Text(
+                        "This will restore the original saved profile and remove all memories and relationship changes created after the character was first saved. This action cannot be undone."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                try {
+                                    characterSnapshotRepository
+                                        .resetCharacterToOriginalSnapshot(
+                                            character.id
+                                        )
+
+                                    resetResultMessage =
+                                        "${character.displayName} was restored to the original creation snapshot."
+                                } catch (exception: Exception) {
+                                    resetResultMessage =
+                                        exception.message
+                                            ?: "The character could not be reset."
+                                }
+
+                                resetDialogCharacter = null
+                                showResetResult = true
+                            }
+                        }
+                    ) {
+                        Text("Reset Character")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            resetDialogCharacter = null
+                        }
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (showResetResult) {
+            AlertDialog(
+                onDismissRequest = {
+                    showResetResult = false
+                },
+                title = {
+                    Text("Character reset")
+                },
+                text = {
+                    Text(resetResultMessage)
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showResetResult = false
+                        }
+                    ) {
+                        Text("OK")
+                    }
+                }
+            )
+        }
     }
 }
 
 @Composable
 private fun CharacterManagementCard(
     character: CharacterEntity,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onReset: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth()
@@ -617,6 +716,13 @@ private fun CharacterManagementCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Edit Character")
+            }
+
+            OutlinedButton(
+                onClick = onReset,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Reset to Original Snapshot")
             }
         }
     }
