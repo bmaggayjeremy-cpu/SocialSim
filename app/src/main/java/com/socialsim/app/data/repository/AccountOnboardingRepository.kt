@@ -6,6 +6,7 @@ import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.CharacterSnapshotEntity
 import com.socialsim.app.data.entity.PostEntity
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.util.Locale
 
@@ -403,5 +404,5 @@ class AccountOnboardingRepository(
  * Kept private to this repository so existing DAO APIs do not need changes.
  */
 private suspend fun <T> kotlinx.coroutines.flow.Flow<T>.firstValue(): T {
-    return kotlinx.coroutines.flow.first()
+    return this.first()
 }
