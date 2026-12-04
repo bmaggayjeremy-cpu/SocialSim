@@ -3,7 +3,7 @@ package com.socialsim.app.data.entity
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
-import java.util.UUID
+import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "character_account_links",
@@ -30,10 +30,11 @@ import java.util.UUID
 )
 data class CharacterAccountLinkEntity(
 
-    // One link per character.
+    // Each character can have only one linked account.
+    @PrimaryKey
     val characterId: String,
 
-    // One character per AI account.
+    // Each account can belong to only one character.
     val accountId: String,
 
     val createdAt: Long = System.currentTimeMillis()
