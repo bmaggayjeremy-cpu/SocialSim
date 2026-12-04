@@ -1,5 +1,7 @@
 package com.socialsim.app.ui.screens
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,19 +10,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,11 +38,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.socialsim.app.ai.runtime.LocalDreamBridge
+import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
+import com.socialsim.app.data.repository.RoleplaySessionSummary
 import com.socialsim.app.data.repository.RoleplaySceneTurn
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -43,11 +57,16 @@ import java.util.Date
 @Composable
 fun RoleplaySceneScreen(
     repository: RoleplaySceneRepository,
+    imageRepository: RoleplayImageRepository,
+    localDreamBridge: LocalDreamBridge,
     onBack: () -> Unit
 ) {
     val sessions by repository
         .observeSessions()
         .collectAsState(initial = emptyList())
+
+    val localDreamStatus by localDreamBridge.status
+        .collectAsState()
 
     var selectedSessionId by rememberSaveable {
         mutableStateOf<String?>(null)
@@ -66,6 +85,46 @@ fun RoleplaySceneScreen(
     }
 
     var errorMessage by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var showImageDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var imagePrompt by rememberSaveable {
+        mutableStateOf("")
+    }
+
+    var imageCaption by rememberSaveable {
+        mutableStateOf("")
+    }
+
+    var generatedBitmap by remember {
+        mutableStateOf<Bitmap?>(null)
+    }
+
+    var approvedImageBitmap by remember {
+        mutableStateOf<Bitmap?>(null)
+    }
+
+    var isGeneratingImage by remember {
+        mutableStateOf(false)
+    }
+
+    var isSavingImage by remember {
+        mutableStateOf(false)
+    }
+
+    var postToCharacterProfile by remember {
+        mutableStateOf(false)
+    }
+
+    var imageError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var imageFeedback by remember {
         mutableStateOf<String?>(null)
     }
 
@@ -184,6 +243,8 @@ fun RoleplaySceneScreen(
                                         summary.session.id
                                     userInput = ""
                                     errorMessage = null
+                                    imageFeedback = null
+                                    approvedImageBitmap = null
                                 },
                             colors = CardDefaults.cardColors(
                                 containerColor =
@@ -251,9 +312,69 @@ fun RoleplaySceneScreen(
                         selectedSessionId = null
                         userInput = ""
                         errorMessage = null
+                        imageFeedback = null
                     }
                 ) {
                     Text("Sessions")
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    imagePrompt = buildSceneImagePrompt(
+                        summary = selectedSession,
+                        turns = turns
+                    )
+                    imageCaption = ""
+                    generatedBitmap = null
+                    imageError = null
+                    postToCharacterProfile = false
+                    showImageDialog = true
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isBusy
+            ) {
+                Text("Create scene image")
+            }
+
+            imageFeedback?.let { message ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor =
+                            MaterialTheme.colorScheme.secondaryContainer
+                    )
+                ) {
+                    Text(
+                        text = message,
+                        modifier = Modifier.padding(12.dp),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+
+            approvedImageBitmap?.let { bitmap ->
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Approved scene image",
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = "Approved roleplay scene image",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
                 }
             }
 
@@ -367,6 +488,292 @@ fun RoleplaySceneScreen(
                 Text("Send")
             }
         }
+    }
+
+    if (showImageDialog && selectedSession != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isGeneratingImage && !isSavingImage) {
+                    showImageDialog = false
+                }
+            },
+            title = {
+                Text("Create roleplay image")
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 580.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Local Dream runs on this device at 127.0.0.1:8081. Start it before generating an image.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        text = localDreamStatus.message,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+
+                    OutlinedTextField(
+                        value = imagePrompt,
+                        onValueChange = {
+                            imagePrompt = it
+                            generatedBitmap = null
+                            imageError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text("Image prompt")
+                        },
+                        minLines = 4,
+                        maxLines = 7,
+                        enabled = !isGeneratingImage && !isSavingImage
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                localDreamBridge.checkHealth()
+                            }
+                        },
+                        enabled = !isGeneratingImage && !isSavingImage
+                    ) {
+                        Text("Check Local Dream connection")
+                    }
+
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                isGeneratingImage = true
+                                imageError = null
+                                generatedBitmap = null
+
+                                try {
+                                    val result =
+                                        localDreamBridge.generateImage(
+                                            prompt = imagePrompt.trim()
+                                        )
+
+                                    result.fold(
+                                        onSuccess = { bitmap ->
+                                            generatedBitmap = bitmap
+                                        },
+                                        onFailure = { exception ->
+                                            imageError = exception.message
+                                                ?: "Image generation failed."
+                                        }
+                                    )
+                                } catch (exception: Exception) {
+                                    imageError = exception.message
+                                        ?: "Image generation failed."
+                                } finally {
+                                    isGeneratingImage = false
+                                }
+                            }
+                        },
+                        enabled = imagePrompt.isNotBlank() &&
+                            !isGeneratingImage &&
+                            !isSavingImage,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isGeneratingImage) {
+                            CircularProgressIndicator()
+                        } else {
+                            Text(
+                                if (generatedBitmap == null) {
+                                    "Generate preview"
+                                } else {
+                                    "Regenerate preview"
+                                }
+                            )
+                        }
+                    }
+
+                    imageError?.let { message ->
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    generatedBitmap?.let { bitmap ->
+                        Text(
+                            text = "Preview — approve only when you are happy with it.",
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = "Generated roleplay image preview",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            contentScale = ContentScale.Fit
+                        )
+
+                        OutlinedTextField(
+                            value = imageCaption,
+                            onValueChange = {
+                                imageCaption = it
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = {
+                                Text("Optional character post caption")
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            enabled = !isSavingImage
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = postToCharacterProfile,
+                                onCheckedChange = {
+                                    postToCharacterProfile = it
+                                },
+                                enabled = !isSavingImage
+                            )
+
+                            Text(
+                                text = "Also publish to ${selectedSession.characterName}'s public profile",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+
+                    if (isSavingImage) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val bitmap = generatedBitmap
+                            ?: return@Button
+
+                        scope.launch {
+                            isSavingImage = true
+                            imageError = null
+
+                            try {
+                                val approval =
+                                    imageRepository.approveImage(
+                                        characterId =
+                                            selectedSession.session.characterId,
+                                        bitmap = bitmap,
+                                        caption = imageCaption,
+                                        postToCharacterProfile =
+                                            postToCharacterProfile
+                                    )
+
+                                approvedImageBitmap = bitmap
+
+                                imageFeedback = if (
+                                    approval.postId != null
+                                ) {
+                                    "Image approved, saved privately, and published to ${selectedSession.characterName}'s public profile."
+                                } else {
+                                    "Image approved and saved privately. It was not posted."
+                                }
+
+                                showImageDialog = false
+                            } catch (exception: Exception) {
+                                imageError = exception.message
+                                    ?: "The image could not be approved."
+                            } finally {
+                                isSavingImage = false
+                            }
+                        }
+                    },
+                    enabled = generatedBitmap != null &&
+                        !isGeneratingImage &&
+                        !isSavingImage
+                ) {
+                    Text(
+                        if (postToCharacterProfile) {
+                            "Approve & post"
+                        } else {
+                            "Approve image only"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (!isGeneratingImage && !isSavingImage) {
+                            showImageDialog = false
+                        }
+                    },
+                    enabled = !isGeneratingImage && !isSavingImage
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private fun buildSceneImagePrompt(
+    summary: RoleplaySessionSummary,
+    turns: List<RoleplaySceneTurn>
+): String {
+    val latestCharacterTurn = turns.lastOrNull {
+        it.speakerType == "CHARACTER"
+    }
+
+    return buildString {
+        appendLine(
+            "A cinematic, detailed scene illustration for a roleplay."
+        )
+        appendLine(
+            "Activity or scenario: ${summary.session.activityScenario}."
+        )
+        appendLine(
+            "Location: ${summary.session.location}."
+        )
+        appendLine(
+            "Main character: ${summary.characterName}."
+        )
+
+        if (
+            latestCharacterTurn != null &&
+            latestCharacterTurn.actions.isNotBlank()
+        ) {
+            appendLine(
+                "Character's current action: ${latestCharacterTurn.actions}."
+            )
+        }
+
+        if (
+            latestCharacterTurn != null &&
+            latestCharacterTurn.dialogue.isNotBlank()
+        ) {
+            appendLine(
+                "Scene mood and context: ${latestCharacterTurn.dialogue}."
+            )
+        }
+
+        appendLine(
+            "Create a visually coherent moment that fits the scene."
+        )
+        appendLine(
+            "No words, captions, watermarks, borders, or interface elements."
+        )
     }
 }
 
