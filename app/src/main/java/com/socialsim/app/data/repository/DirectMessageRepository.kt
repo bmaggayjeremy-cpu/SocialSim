@@ -38,9 +38,21 @@ class DirectMessageRepository(
         return accountDao.getActiveAccounts()
     }
 
+    /**
+     * Observes only direct conversations in which [accountId] is a participant.
+     *
+     * The other participant is resolved from the conversation's creator and
+     * original recipient handle. This is important for Main <-> Alt chats:
+     * when the creator switches identities, the other side must be shown as
+     * the recipient rather than accidentally showing the active account itself.
+     */
     fun observeConversations(
         accountId: String
     ): Flow<List<DirectConversationPreview>> {
+
+        if (accountId.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
 
         return combine(
             conversationDao.getAll(),
@@ -55,6 +67,9 @@ class DirectMessageRepository(
             val accountsByUsername = accounts.associateBy {
                 it.username
             }
+            val accountsById = accounts.associateBy {
+                it.id
+            }
 
             conversations
                 .filter { conversation ->
@@ -66,24 +81,62 @@ class DirectMessageRepository(
                 }
                 .sortedByDescending { it.updatedAt }
                 .map { conversation ->
+                    val otherAccount = if (
+                        conversation.createdByAccountId == accountId
+                    ) {
+                        accountsByUsername[conversation.title]
+                    } else {
+                        accountsById[conversation.createdByAccountId]
+                    }
+
                     DirectConversationPreview(
                         conversation = conversation,
-                        otherAccount = accountsByUsername[
-                            conversation.title
-                        ]
+                        otherAccount = otherAccount
                     )
                 }
         }
     }
 
+    /**
+     * Fail-closed compatibility overload for any older caller.
+     *
+     * A message stream must always be scoped to an explicit active account.
+     * Returning an empty stream here prevents a legacy caller from exposing
+     * conversation contents without proving participant membership.
+     */
+    @Deprecated(
+        message = "Pass the active accountId to observeMessages(conversationId, accountId)."
+    )
     fun observeMessages(
         conversationId: String
     ): Flow<List<DirectMessageItem>> {
+        return kotlinx.coroutines.flow.flowOf(emptyList())
+    }
+
+    /**
+     * Observes messages only when [accountId] belongs to the conversation.
+     *
+     * Passing a conversation ID left over from a previous Main/Alt session
+     * cannot expose messages to an identity that is not a participant.
+     */
+    fun observeMessages(
+        conversationId: String,
+        accountId: String
+    ): Flow<List<DirectMessageItem>> {
+
+        if (conversationId.isBlank() || accountId.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
 
         return combine(
             messageDao.getMessages(conversationId),
-            accountDao.getAll()
-        ) { messages, accounts ->
+            accountDao.getAll(),
+            participantDao.getParticipants(conversationId)
+        ) { messages, accounts, participants ->
+
+            if (participants.none { it.accountId == accountId }) {
+                return@combine emptyList()
+            }
 
             val accountsById = accounts.associateBy {
                 it.id
