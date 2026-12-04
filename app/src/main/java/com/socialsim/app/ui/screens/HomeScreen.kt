@@ -51,7 +51,7 @@ fun HomeScreen(
             item {
                 EmptySectionCard(
                     title = "Your timeline is empty",
-                    description = "Public posts will appear here as soon as an account shares something. Post creation is coming in the next batch."
+                    description = "Public posts will appear here as soon as an account shares something."
                 )
             }
         } else {
@@ -70,7 +70,16 @@ private fun FeedPostCard(
     feedPost: FeedPost
 ) {
     val post = feedPost.post
-    val author = feedPost.author
+    val characterAuthor = feedPost.authorCharacter
+    val accountAuthor = feedPost.author
+
+    val displayName = characterAuthor?.displayName
+        ?: accountAuthor?.displayName
+        ?: "Unknown account"
+
+    val username = characterAuthor?.username
+        ?: accountAuthor?.username
+        ?: "unknown"
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -83,13 +92,13 @@ private fun FeedPostCard(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Text(
-                text = author?.displayName ?: "Unknown account",
+                text = displayName,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
             Text(
-                text = author?.let { "@${it.username}" } ?: "@unknown",
+                text = "@$username",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
