@@ -2,15 +2,17 @@ package com.socialsim.app.data.repository
 
 import com.socialsim.app.data.dao.AccountDao
 import com.socialsim.app.data.dao.CharacterDao
+import com.socialsim.app.data.dao.MediaReferenceDao
 import com.socialsim.app.data.dao.PostDao
 import com.socialsim.app.data.dao.PostInteractionDao
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.PostEntity
-import com.socialsim.app.data.entity.PostLikeEntity
 import com.socialsim.app.data.model.FeedPost
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 
 data class FeedComment(
     val post: PostEntity,
@@ -22,7 +24,8 @@ class PostRepository(
     private val postDao: PostDao,
     private val accountDao: AccountDao,
     private val characterDao: CharacterDao,
-    private val interactionDao: PostInteractionDao
+    private val interactionDao: PostInteractionDao,
+    private val mediaReferenceDao: MediaReferenceDao
 ) {
 
     val activeAccounts = accountDao.getActiveAccounts()
@@ -43,7 +46,10 @@ class PostRepository(
                 .asSequence()
                 .filter { post ->
                     post.parentPostId == null &&
-                        post.visibility.equals("PUBLIC", ignoreCase = true)
+                        post.visibility.equals(
+                            "PUBLIC",
+                            ignoreCase = true
+                        )
                 }
                 .sortedByDescending { it.createdAt }
                 .map { post ->
@@ -58,8 +64,26 @@ class PostRepository(
                 .toList()
         }
 
-    fun postsForAccount(accountId: String): Flow<List<PostEntity>> {
+    fun postsForAccount(
+        accountId: String
+    ): Flow<List<PostEntity>> {
         return postDao.getForAccount(accountId)
+    }
+
+    fun mediaUriForPost(
+        mediaReferenceId: String?
+    ): Flow<String?> {
+        if (mediaReferenceId.isNullOrBlank()) {
+            return flowOf(null)
+        }
+
+        return flow {
+            emit(
+                mediaReferenceDao
+                    .getById(mediaReferenceId)
+                    ?.localUri
+            )
+        }
     }
 
     // -----------------------------
@@ -111,7 +135,9 @@ class PostRepository(
         }
 
         val existingPost = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
 
         require(existingPost.authorAccountId == accountId) {
             "You can only edit posts owned by the selected account."
@@ -141,7 +167,9 @@ class PostRepository(
         accountId: String
     ) {
         val existingPost = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
 
         require(existingPost.authorAccountId == accountId) {
             "You can only delete posts owned by the selected account."
@@ -174,7 +202,9 @@ class PostRepository(
         }
 
         val post = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
 
         require(!post.isDeleted) {
             "This post is no longer available."
