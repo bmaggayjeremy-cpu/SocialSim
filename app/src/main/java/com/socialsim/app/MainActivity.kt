@@ -56,6 +56,7 @@ import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.BackupRestoreScreen
+import com.socialsim.app.ui.screens.StorageManagementScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
 import com.socialsim.app.ui.screens.ExploreScreen
@@ -341,6 +342,10 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showStorageManagement by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var editingCharacterId by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -354,7 +359,8 @@ private fun SocialSimApp(
                 !showCharacterCreator &&
                 !showAIModeration &&
                 !showRelationshipManagement &&
-                !showBackupRestore
+                !showBackupRestore &&
+                !showStorageManagement
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -381,6 +387,14 @@ private fun SocialSimApp(
                         }
                     ) {
                         Text("Backup & Restore")
+                    }
+
+                    FloatingActionButton(
+                        onClick = {
+                            showStorageManagement = true
+                        }
+                    ) {
+                        Text("Storage Management")
                     }
                 }
             } else if (
@@ -409,6 +423,7 @@ private fun SocialSimApp(
                             selectedTab = tab
                             showRoleplayScene = false
                             showBackupRestore = false
+                            showStorageManagement = false
 
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
@@ -441,6 +456,14 @@ private fun SocialSimApp(
             modifier = Modifier.padding(innerPadding)
         ) {
             when {
+                showStorageManagement -> {
+                    StorageManagementScreen(
+                        onBack = {
+                            showStorageManagement = false
+                        }
+                    )
+                }
+
                 showBackupRestore -> {
                     BackupRestoreScreen(
                         onBack = {
