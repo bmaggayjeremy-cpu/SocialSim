@@ -37,14 +37,18 @@ import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LlamaRuntimeState
 import com.socialsim.app.ai.runtime.LocalDreamBridge
+import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.entity.CharacterEntity
+import com.socialsim.app.data.repository.CharacterRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun ManageScreen() {
-
+fun ManageScreen(
+    onOpenCharacterCreator: (String?) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -62,6 +66,19 @@ fun ManageScreen() {
     val localDream = remember {
         LocalDreamBridge()
     }
+
+    val characterRepository = remember(context) {
+        val database = AppDatabase.getDatabase(context)
+
+        CharacterRepository(
+            characterDao = database.characterDao(),
+            snapshotDao = database.characterSnapshotDao()
+        )
+    }
+
+    val characters by characterRepository.allCharacters.collectAsState(
+        initial = emptyList()
+    )
 
     val assignments by assignmentStore.assignments.collectAsState(
         initial = emptyMap()
@@ -160,7 +177,6 @@ fun ManageScreen() {
             }
         }
 
-    // Revalidate saved assignments when the screen loads or assignments change.
     LaunchedEffect(assignments) {
 
         val updatedResults =
@@ -191,7 +207,6 @@ fun ManageScreen() {
         validationResults = updatedResults
     }
 
-    // Local Dream must be opened separately and have a model loaded.
     LaunchedEffect(localDream) {
 
         while (true) {
@@ -220,6 +235,53 @@ fun ManageScreen() {
             title = "Manage",
             subtitle = "SocialSim administration"
         )
+
+        // Character management
+        Text(
+            text = "Character management",
+            style = MaterialTheme.typography.titleLarge
+        )
+
+        Text(
+            text = "Create and edit the characters who live in your SocialSim world.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        Button(
+            onClick = {
+                onOpenCharacterCreator(null)
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Create Character")
+        }
+
+        if (characters.isEmpty()) {
+
+            Card(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No characters have been created yet.",
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+
+        } else {
+
+            characters
+                .sortedBy { it.displayName.lowercase() }
+                .forEach { character ->
+
+                    CharacterManagementCard(
+                        character = character,
+                        onEdit = {
+                            onOpenCharacterCreator(character.id)
+                        }
+                    )
+                }
+        }
 
         Text(
             text = "AI model manager",
@@ -472,11 +534,6 @@ fun ManageScreen() {
         }
 
         EmptySectionCard(
-            title = "Character management",
-            description = "Create, configure, and manage major characters and NPCs."
-        )
-
-        EmptySectionCard(
             title = "Activity monitor",
             description = "Review character activity and system events."
         )
@@ -485,5 +542,57 @@ fun ManageScreen() {
             title = "System settings",
             description = "Storage, privacy, backups, and application settings."
         )
+    }
+}
+
+@Composable
+private fun CharacterManagementCard(
+    character: CharacterEntity,
+    onEdit: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = character.displayName,
+                style = MaterialTheme.typography.titleMedium
+            )
+
+            Text(
+                text = "@${character.username}",
+                style = MaterialTheme.typography.bodyMedium
+            )
+
+            Text(
+                text = if (character.isMajorCharacter) {
+                    "Major Character"
+                } else {
+                    "NPC"
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Text(
+                text = if (character.isPaused) {
+                    "Paused"
+                } else if (character.isActive) {
+                    "Active"
+                } else {
+                    "Inactive"
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            OutlinedButton(
+                onClick = onEdit,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Edit Character")
+            }
+        }
     }
 }
