@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
+        android:name=".SocialSimApplication"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:icon="@android:drawable/ic_dialog_info"
