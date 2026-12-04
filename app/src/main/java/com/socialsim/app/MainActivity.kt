@@ -38,6 +38,7 @@ import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.prompt.CharacterPromptBuilder
 import com.socialsim.app.ai.roleplay.InvitationDecisionEngine
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
+import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
@@ -47,6 +48,7 @@ import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.RelationshipRepository
+import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
@@ -95,7 +97,6 @@ private enum class SocialTab(
 private fun SocialSimApp(
     database: AppDatabase
 ) {
-
     val appContext = LocalContext.current.applicationContext
 
     val activeIdentityStore = remember(database, appContext) {
@@ -116,6 +117,20 @@ private fun SocialSimApp(
         LlamaModelSwapper(
             context = appContext,
             assignmentStore = modelAssignmentStore
+        )
+    }
+
+    val localDreamBridge = remember(appContext) {
+        LocalDreamBridge()
+    }
+
+    val roleplayImageRepository = remember(
+        database,
+        appContext
+    ) {
+        RoleplayImageRepository(
+            context = appContext,
+            database = database
         )
     }
 
@@ -170,7 +185,8 @@ private fun SocialSimApp(
             postDao = database.postDao(),
             accountDao = database.accountDao(),
             characterDao = database.characterDao(),
-            interactionDao = database.postInteractionDao()
+            interactionDao = database.postInteractionDao(),
+            mediaReferenceDao = database.mediaReferenceDao()
         )
     }
 
@@ -222,7 +238,6 @@ private fun SocialSimApp(
     }
 
     LaunchedEffect(activeIdentityStore, database) {
-
         val savedId = activeIdentityStore.activeAccountId.first()
 
         val savedAccount = savedId?.let {
@@ -233,7 +248,6 @@ private fun SocialSimApp(
             savedAccount == null ||
             !activeIdentityStore.isSelectableIdentity(savedAccount)
         ) {
-
             val availableIdentities = database.accountDao()
                 .getActiveAccounts()
                 .first()
@@ -281,18 +295,15 @@ private fun SocialSimApp(
         containerColor = MaterialTheme.colorScheme.background,
 
         floatingActionButton = {
-
             if (
                 selectedTab == SocialTab.MANAGE &&
                 !showCharacterCreator &&
                 !showAIModeration &&
                 !showRelationshipManagement
             ) {
-
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-
                     FloatingActionButton(
                         onClick = {
                             showAIModeration = true
@@ -309,12 +320,10 @@ private fun SocialSimApp(
                         Text("Relationships")
                     }
                 }
-
             } else if (
                 selectedTab == SocialTab.MESSAGES &&
                 !showRoleplayScene
             ) {
-
                 FloatingActionButton(
                     onClick = {
                         showRoleplayScene = true
@@ -326,20 +335,15 @@ private fun SocialSimApp(
         },
 
         bottomBar = {
-
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
-
                 SocialTab.entries.forEach { tab ->
-
                     NavigationBarItem(
                         selected = selectedTab == tab,
 
                         onClick = {
-
                             selectedTab = tab
-
                             showRoleplayScene = false
 
                             if (tab != SocialTab.MANAGE) {
@@ -372,20 +376,17 @@ private fun SocialSimApp(
         Box(
             modifier = Modifier.padding(innerPadding)
         ) {
-
             if (showRoleplayScene) {
-
                 RoleplaySceneScreen(
                     repository = roleplaySceneRepository,
+                    imageRepository = roleplayImageRepository,
+                    localDreamBridge = localDreamBridge,
                     onBack = {
                         showRoleplayScene = false
                     }
                 )
-
             } else {
-
                 when (selectedTab) {
-
                     SocialTab.HOME -> HomeScreen(
                         postRepository = postRepository,
                         activeIdentityStore = activeIdentityStore
@@ -414,9 +415,7 @@ private fun SocialSimApp(
                     )
 
                     SocialTab.MANAGE -> {
-
                         when {
-
                             showRelationshipManagement -> {
                                 RelationshipManagementScreen(
                                     repository = relationshipRepository,
