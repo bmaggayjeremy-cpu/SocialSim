@@ -1,5 +1,7 @@
 package com.socialsim.app.data.validation
 
+import com.socialsim.app.data.repository.SocialHandleRules
+
 data class CharacterValidationResult(
     val isValid: Boolean,
     val errors: List<String>
@@ -15,21 +17,17 @@ object CharacterValidator {
 
         val errors = mutableListOf<String>()
 
-        val cleanUsername = username.trim()
+        val cleanHandle = SocialHandleRules.normalize(username)
         val cleanDisplayName = displayName.trim()
 
-        if (cleanUsername.isBlank()) {
-            errors.add("Username is required.")
-        } else if (!USERNAME_PATTERN.matches(cleanUsername)) {
-            errors.add(
-                "Username must be 3–30 characters and contain only letters, numbers, periods, or underscores."
-            )
+        SocialHandleRules.validationMessage(cleanHandle)?.let {
+            errors.add(it)
         }
 
         if (cleanDisplayName.isBlank()) {
             errors.add("Display name is required.")
-        } else if (cleanDisplayName.length > 60) {
-            errors.add("Display name cannot exceed 60 characters.")
+        } else if (cleanDisplayName.length > 40) {
+            errors.add("Display names can contain at most 40 characters.")
         }
 
         if (age !in 1..120) {
@@ -38,10 +36,7 @@ object CharacterValidator {
 
         return CharacterValidationResult(
             isValid = errors.isEmpty(),
-            errors = errors
+            errors = errors.distinct()
         )
     }
-
-    private val USERNAME_PATTERN =
-        Regex("^[A-Za-z0-9._]{3,30}$")
 }
