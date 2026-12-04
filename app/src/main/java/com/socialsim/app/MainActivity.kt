@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -31,7 +32,9 @@ import androidx.compose.ui.platform.LocalContext
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.FollowRepository
+import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
 import com.socialsim.app.ui.screens.ExploreScreen
@@ -98,6 +101,14 @@ private fun SocialSimApp(
         )
     }
 
+    val majorAIModerationRepository = remember(database) {
+        MajorAIModerationRepository(
+            postDao = database.postDao(),
+            accountDao = database.accountDao(),
+            characterDao = database.characterDao()
+        )
+    }
+
     LaunchedEffect(activeIdentityStore, database) {
         val savedId = activeIdentityStore.activeAccountId.first()
 
@@ -134,12 +145,32 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showAIModeration by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var editingCharacterId by rememberSaveable {
         mutableStateOf<String?>(null)
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+
+        floatingActionButton = {
+            if (
+                selectedTab == SocialTab.MANAGE &&
+                !showCharacterCreator &&
+                !showAIModeration
+            ) {
+                FloatingActionButton(
+                    onClick = {
+                        showAIModeration = true
+                    }
+                ) {
+                    Text("AI Moderation")
+                }
+            }
+        },
 
         bottomBar = {
             NavigationBar(
@@ -154,6 +185,7 @@ private fun SocialSimApp(
 
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
+                                showAIModeration = false
                                 editingCharacterId = null
                             }
                         },
@@ -202,21 +234,34 @@ private fun SocialSimApp(
                 )
 
                 SocialTab.MANAGE -> {
-                    if (showCharacterCreator) {
-                        CharacterCreatorScreen(
-                            characterId = editingCharacterId,
-                            onBack = {
-                                showCharacterCreator = false
-                                editingCharacterId = null
-                            }
-                        )
-                    } else {
-                        ManageScreen(
-                            onOpenCharacterCreator = { characterId ->
-                                editingCharacterId = characterId
-                                showCharacterCreator = true
-                            }
-                        )
+                    when {
+                        showAIModeration -> {
+                            AIModerationScreen(
+                                repository = majorAIModerationRepository,
+                                onBack = {
+                                    showAIModeration = false
+                                }
+                            )
+                        }
+
+                        showCharacterCreator -> {
+                            CharacterCreatorScreen(
+                                characterId = editingCharacterId,
+                                onBack = {
+                                    showCharacterCreator = false
+                                    editingCharacterId = null
+                                }
+                            )
+                        }
+
+                        else -> {
+                            ManageScreen(
+                                onOpenCharacterCreator = { characterId ->
+                                    editingCharacterId = characterId
+                                    showCharacterCreator = true
+                                }
+                            )
+                        }
                     }
                 }
             }
