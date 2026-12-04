@@ -1,5 +1,9 @@
 package com.socialsim.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +19,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,12 +32,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.repository.AccountOnboardingRepository
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.ProfileAppearanceRepository
 import com.socialsim.app.data.repository.SocialHandleRules
+import com.socialsim.app.ui.components.ProfilePicturePreview
 import kotlinx.coroutines.launch
 
 @Composable
@@ -43,15 +52,23 @@ fun WelcomeScreen(
     startupMessage: String? = null,
     onAccountReady: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val appearanceRepository = remember(context) {
+        ProfileAppearanceRepository(
+            context = context,
+            database = AppDatabase.getDatabase(context)
+        )
+    }
 
     val userAccounts = accounts
         .filter {
             it.isActive &&
                 (
                     it.accountType.equals("MAIN", true) ||
-                    it.accountType.equals("ALT", true)
-                )
+                        it.accountType.equals("ALT", true)
+                    )
         }
         .sortedWith(
             compareByDescending<AccountEntity> { it.isMain }
@@ -74,11 +91,30 @@ fun WelcomeScreen(
     var selectedType by rememberSaveable(hasMainAccount) {
         mutableStateOf(if (hasMainAccount) "ALT" else "MAIN")
     }
+    var visualAppearance by rememberSaveable {
+        mutableStateOf("")
+    }
     var message by rememberSaveable {
         mutableStateOf(startupMessage.orEmpty())
     }
     var isBusy by rememberSaveable {
         mutableStateOf(false)
+    }
+
+    var selectedProfileUri by remember {
+        mutableStateOf<Uri?>(null)
+    }
+    var pendingAccount by remember {
+        mutableStateOf<AccountEntity?>(null)
+    }
+
+    val profilePicturePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            selectedProfileUri = uri
+            message = ""
+        }
     }
 
     Surface(
@@ -144,7 +180,11 @@ fun WelcomeScreen(
                             )
 
                             Text(
-                                text = if (account.isMain) "MAIN ACCOUNT" else "ALT ACCOUNT",
+                                text = if (account.isMain) {
+                                    "MAIN ACCOUNT"
+                                } else {
+                                    "ALT ACCOUNT"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -175,7 +215,11 @@ fun WelcomeScreen(
                                 enabled = !isBusy
                             ) {
                                 Text(
-                                    if (isBusy) "Please wait..." else "Continue as ${account.displayName}"
+                                    if (isBusy) {
+                                        "Please wait..."
+                                    } else {
+                                        "Continue as ${account.displayName}"
+                                    }
                                 )
                             }
                         }
@@ -211,7 +255,7 @@ fun WelcomeScreen(
                     onClick = {
                         selectedType = "MAIN"
                     },
-                    enabled = !hasMainAccount,
+                    enabled = !hasMainAccount && !isBusy,
                     label = {
                         Text("Main")
                     }
@@ -222,7 +266,7 @@ fun WelcomeScreen(
                     onClick = {
                         selectedType = "ALT"
                     },
-                    enabled = hasMainAccount,
+                    enabled = hasMainAccount && !isBusy,
                     label = {
                         Text("Alt")
                     }
@@ -243,7 +287,7 @@ fun WelcomeScreen(
                     Text("e.g. Alex")
                 },
                 singleLine = true,
-                enabled = !isBusy
+                enabled = !isBusy && pendingAccount == null
             )
 
             OutlinedTextField(
@@ -260,10 +304,12 @@ fun WelcomeScreen(
                     Text("@yourname")
                 },
                 supportingText = {
-                    Text("Lowercase letters, numbers, dots, and underscores. Up to 15 characters.")
+                    Text(
+                        "Lowercase letters, numbers, dots, and underscores. Up to 15 characters."
+                    )
                 },
                 singleLine = true,
-                enabled = !isBusy
+                enabled = !isBusy && pendingAccount == null
             )
 
             OutlinedTextField(
@@ -281,7 +327,66 @@ fun WelcomeScreen(
                 },
                 minLines = 2,
                 maxLines = 4,
+                enabled = !isBusy && pendingAccount == null
+            )
+
+            Text(
+                text = "Profile picture",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            ProfilePicturePreview(
+                displayName = displayName,
+                imageUri = selectedProfileUri
+            )
+
+            OutlinedButton(
+                onClick = {
+                    profilePicturePicker.launch(
+                        PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
                 enabled = !isBusy
+            ) {
+                Text(
+                    if (selectedProfileUri != null) {
+                        "Choose a Different Picture"
+                    } else {
+                        "Choose Profile Picture"
+                    }
+                )
+            }
+
+            Text(
+                text = "Visual appearance",
+                style = MaterialTheme.typography.titleMedium
+            )
+
+            OutlinedTextField(
+                value = visualAppearance,
+                onValueChange = {
+                    visualAppearance = it
+                    message = ""
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = {
+                    Text("Describe your appearance (optional)")
+                },
+                placeholder = {
+                    Text("Hair, eyes, clothing style, and other visible details...")
+                },
+                minLines = 3,
+                maxLines = 6,
+                enabled = !isBusy
+            )
+
+            Text(
+                text = "This private description can help Local Dream include your appearance in later roleplay images.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Button(
@@ -293,15 +398,23 @@ fun WelcomeScreen(
                         SocialHandleRules.validationMessage(handle)
 
                     when {
-                        displayName.trim().isBlank() -> {
+                        pendingAccount == null &&
+                            displayName.trim().isBlank() -> {
                             message = "Please enter a display name."
                         }
 
-                        displayName.trim().length > 40 -> {
-                            message = "Display names can contain at most 40 characters."
+                        pendingAccount == null &&
+                            displayName.trim().length > 40 -> {
+                            message =
+                                "Display names can contain at most 40 characters."
                         }
 
-                        handleError != null -> {
+                        pendingAccount == null &&
+                            bio.trim().length > 160 -> {
+                            message = "Your bio can contain at most 160 characters."
+                        }
+
+                        pendingAccount == null && handleError != null -> {
                             message = handleError
                         }
 
@@ -311,36 +424,35 @@ fun WelcomeScreen(
                                 message = ""
 
                                 try {
-                                    val account =
-                                        repository.createUserAccount(
+                                    val account = pendingAccount
+                                        ?: repository.createUserAccount(
                                             displayName = displayName,
                                             rawHandle = cleanHandle,
                                             bio = bio,
                                             requestedType = selectedType
-                                        )
+                                        ).also {
+                                            pendingAccount = it
+                                        }
 
-                                    var seedWarning: String? = null
+                                    appearanceRepository.saveAccountProfile(
+                                        accountId = account.id,
+                                        photoUri = selectedProfileUri,
+                                        appearanceDescription = visualAppearance
+                                    )
 
-                                    try {
-                                        repository.ensureStarterWorld()
-                                    } catch (seedException: Exception) {
-                                        seedWarning = seedException.message
-                                            ?: "The starter world could not be created."
-                                    }
+                                    selectedProfileUri = null
+
+                                    repository.ensureStarterWorld()
 
                                     activeIdentityStore.setActiveAccount(
                                         account.id
                                     )
 
+                                    pendingAccount = null
                                     onAccountReady()
-
-                                    if (seedWarning != null) {
-                                        message =
-                                            "Your account was created, but starter NPC setup needs another try: $seedWarning"
-                                    }
                                 } catch (exception: Exception) {
                                     message = exception.message
-                                        ?: "Your account could not be created."
+                                        ?: "Your account setup could not be completed. You can try again."
                                 } finally {
                                     isBusy = false
                                 }
@@ -352,12 +464,11 @@ fun WelcomeScreen(
                 enabled = !isBusy
             ) {
                 Text(
-                    if (isBusy) {
-                        "Setting things up..."
-                    } else if (selectedType == "MAIN") {
-                        "Create Main Account"
-                    } else {
-                        "Create Alt Account"
+                    when {
+                        isBusy -> "Setting things up..."
+                        pendingAccount != null -> "Finish Account Setup"
+                        selectedType == "MAIN" -> "Create Main Account"
+                        else -> "Create Alt Account"
                     }
                 )
             }
@@ -372,10 +483,17 @@ fun WelcomeScreen(
 
             TextButton(
                 onClick = {
-                    displayName = ""
-                    handle = ""
-                    bio = ""
-                    message = ""
+                    if (pendingAccount == null) {
+                        displayName = ""
+                        handle = ""
+                        bio = ""
+                        visualAppearance = ""
+                        selectedProfileUri = null
+                        message = ""
+                    } else {
+                        message =
+                            "Finish setting up the account already created on this device before starting another one."
+                    }
                 },
                 enabled = !isBusy
             ) {
