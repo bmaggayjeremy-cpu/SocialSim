@@ -14,14 +14,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,10 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.ActiveIdentityStore
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -43,34 +40,17 @@ import java.util.Date
 
 @Composable
 fun HomeScreen(
-    postRepository: PostRepository
+    postRepository: PostRepository,
+    activeIdentityStore: ActiveIdentityStore
 ) {
     val feedPosts by postRepository.publicTimeline.collectAsStateWithLifecycle(
         initialValue = emptyList()
     )
 
-    val accounts by postRepository.activeAccounts.collectAsStateWithLifecycle(
-        initialValue = emptyList()
-    )
+    val activeAccountIdValue by activeIdentityStore.activeAccountId
+        .collectAsStateWithLifecycle(initialValue = null)
 
-    var selectedAccountId by rememberSaveable {
-        mutableStateOf("")
-    }
-
-    var accountMenuExpanded by remember {
-        mutableStateOf(false)
-    }
-
-    LaunchedEffect(accounts) {
-        if (accounts.none { it.id == selectedAccountId }) {
-            selectedAccountId = accounts.firstOrNull { it.isMain }?.id
-                ?: accounts.firstOrNull()?.id.orEmpty()
-        }
-    }
-
-    val selectedAccount = accounts.firstOrNull {
-        it.id == selectedAccountId
-    }
+    val selectedAccountId = activeAccountIdValue.orEmpty()
 
     LazyColumn(
         modifier = Modifier
@@ -90,56 +70,15 @@ fun HomeScreen(
         }
 
         item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Interact as",
-                    style = MaterialTheme.typography.labelMedium
-                )
-
-                TextButton(
-                    onClick = {
-                        accountMenuExpanded = true
-                    },
-                    enabled = accounts.isNotEmpty()
-                ) {
-                    Text(
-                        text = selectedAccount?.let {
-                            "${it.displayName} (@${it.username})"
-                        } ?: "No active account"
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = accountMenuExpanded,
-                    onDismissRequest = {
-                        accountMenuExpanded = false
-                    }
-                ) {
-                    accounts.forEach { account ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${account.displayName} (@${account.username})"
-                                )
-                            },
-                            onClick = {
-                                selectedAccountId = account.id
-                                accountMenuExpanded = false
-                            }
-                        )
-                    }
-                }
-
-                if (accounts.isEmpty()) {
-                    Text(
-                        text = "Create or activate an account before liking or commenting.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
+            Text(
+                text = if (selectedAccountId.isBlank()) {
+                    "Select a Main or Alt identity in Profile before interacting."
+                } else {
+                    "Interacting as your selected Main/Alt identity."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         if (feedPosts.isEmpty()) {
@@ -259,9 +198,9 @@ private fun FeedPostCard(
                 ) {
                     Text(
                         if (isLiked) {
-                            "♥ Liked (${post.likeCount})"
+                            "Liked (${post.likeCount})"
                         } else {
-                            "♡ Like (${post.likeCount})"
+                            "Like (${post.likeCount})"
                         }
                     )
                 }
