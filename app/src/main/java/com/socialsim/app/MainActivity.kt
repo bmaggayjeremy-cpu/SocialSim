@@ -19,6 +19,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,7 +27,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
@@ -37,6 +40,7 @@ import com.socialsim.app.ui.screens.ManageScreen
 import com.socialsim.app.ui.screens.MessagesScreen
 import com.socialsim.app.ui.screens.ProfileScreen
 import com.socialsim.app.ui.theme.SocialSimTheme
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
 
@@ -69,6 +73,15 @@ private enum class SocialTab(
 private fun SocialSimApp(
     database: AppDatabase
 ) {
+    val appContext = LocalContext.current.applicationContext
+
+    val activeIdentityStore = remember(database, appContext) {
+        ActiveIdentityStore(
+            context = appContext,
+            accountDao = database.accountDao()
+        )
+    }
+
     val postRepository = remember(database) {
         PostRepository(
             postDao = database.postDao(),
@@ -83,6 +96,34 @@ private fun SocialSimApp(
             accountDao = database.accountDao(),
             followDao = database.followDao()
         )
+    }
+
+    LaunchedEffect(activeIdentityStore, database) {
+        val savedId = activeIdentityStore.activeAccountId.first()
+
+        val savedAccount = savedId?.let {
+            database.accountDao().getById(it)
+        }
+
+        if (
+            savedAccount == null ||
+            !activeIdentityStore.isSelectableIdentity(savedAccount)
+        ) {
+            val availableIdentities = database.accountDao()
+                .getActiveAccounts()
+                .first()
+                .filter(activeIdentityStore::isSelectableIdentity)
+
+            val preferredIdentity =
+                availableIdentities.firstOrNull { it.isMain }
+                    ?: availableIdentities.firstOrNull()
+
+            if (preferredIdentity != null) {
+                activeIdentityStore.setActiveAccount(preferredIdentity.id)
+            } else {
+                activeIdentityStore.clearActiveAccount()
+            }
+        }
     }
 
     var selectedTab by rememberSaveable {
@@ -105,7 +146,6 @@ private fun SocialSimApp(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 SocialTab.entries.forEach { tab ->
-
                     NavigationBarItem(
                         selected = selectedTab == tab,
 
@@ -135,32 +175,34 @@ private fun SocialSimApp(
             }
         }
     ) { innerPadding ->
-
         Box(
             modifier = Modifier.padding(innerPadding)
         ) {
             when (selectedTab) {
-
                 SocialTab.HOME -> HomeScreen(
-                    postRepository = postRepository
+                    postRepository = postRepository,
+                    activeIdentityStore = activeIdentityStore
                 )
 
                 SocialTab.EXPLORE -> ExploreScreen(
-                    followRepository = followRepository
+                    followRepository = followRepository,
+                    activeIdentityStore = activeIdentityStore
                 )
 
                 SocialTab.CREATE -> CreateScreen(
-                    postRepository = postRepository
+                    postRepository = postRepository,
+                    activeIdentityStore = activeIdentityStore
                 )
 
                 SocialTab.MESSAGES -> MessagesScreen()
 
-                SocialTab.PROFILE -> ProfileScreen()
+                SocialTab.PROFILE -> ProfileScreen(
+                    activeIdentityStore = activeIdentityStore,
+                    activeAccountsFlow = database.accountDao().getActiveAccounts()
+                )
 
                 SocialTab.MANAGE -> {
-
                     if (showCharacterCreator) {
-
                         CharacterCreatorScreen(
                             characterId = editingCharacterId,
                             onBack = {
@@ -168,12 +210,9 @@ private fun SocialSimApp(
                                 editingCharacterId = null
                             }
                         )
-
                     } else {
-
                         ManageScreen(
                             onOpenCharacterCreator = { characterId ->
-
                                 editingCharacterId = characterId
                                 showCharacterCreator = true
                             }
