@@ -1,5 +1,7 @@
 package com.socialsim.app.ui.screens
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.model.FeedPost
@@ -43,9 +48,8 @@ fun HomeScreen(
     postRepository: PostRepository,
     activeIdentityStore: ActiveIdentityStore
 ) {
-    val feedPosts by postRepository.publicTimeline.collectAsStateWithLifecycle(
-        initialValue = emptyList()
-    )
+    val feedPosts by postRepository.publicTimeline
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val activeAccountIdValue by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
@@ -131,6 +135,20 @@ private fun FeedPostCard(
         initialValue = false
     )
 
+    val mediaUriFlow = remember(post.mediaReferenceId) {
+        postRepository.mediaUriForPost(post.mediaReferenceId)
+    }
+
+    val mediaUri by mediaUriFlow.collectAsStateWithLifecycle(
+        initialValue = null
+    )
+
+    val mediaBitmap = remember(mediaUri) {
+        mediaUri?.let { path ->
+            BitmapFactory.decodeFile(path)
+        }
+    }
+
     val coroutineScope = rememberCoroutineScope()
 
     var showComments by rememberSaveable(post.id) {
@@ -166,6 +184,17 @@ private fun FeedPostCard(
                 Text(
                     text = post.content,
                     style = MaterialTheme.typography.bodyLarge
+                )
+            }
+
+            mediaBitmap?.let { bitmap ->
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Post image",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    contentScale = ContentScale.Fit
                 )
             }
 
@@ -285,9 +314,10 @@ private fun CommentSection(
                 postRepository = postRepository,
                 onReply = {
                     replyTargetId = comment.post.id
-                    replyTargetLabel = comment.authorCharacter?.displayName
-                        ?: comment.author?.displayName
-                        ?: "this comment"
+                    replyTargetLabel =
+                        comment.authorCharacter?.displayName
+                            ?: comment.author?.displayName
+                            ?: "this comment"
                 }
             )
         }
@@ -387,7 +417,8 @@ private fun CommentRow(
     postRepository: PostRepository,
     onReply: () -> Unit
 ) {
-    val replies by postRepository.commentsForPost(comment.post.id)
+    val replies by postRepository
+        .commentsForPost(comment.post.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val displayName = comment.authorCharacter?.displayName
