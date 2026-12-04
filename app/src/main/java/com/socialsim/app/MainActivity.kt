@@ -21,11 +21,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
 import com.socialsim.app.ui.screens.ExploreScreen
@@ -41,11 +43,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Initialize the permanent local Room database.
-        AppDatabase.getDatabase(applicationContext)
+        val database = AppDatabase.getDatabase(applicationContext)
 
         setContent {
             SocialSimTheme {
-                SocialSimApp()
+                SocialSimApp(database = database)
             }
         }
     }
@@ -64,7 +66,15 @@ private enum class SocialTab(
 }
 
 @Composable
-private fun SocialSimApp() {
+private fun SocialSimApp(
+    database: AppDatabase
+) {
+    val postRepository = remember(database) {
+        PostRepository(
+            postDao = database.postDao(),
+            accountDao = database.accountDao()
+        )
+    }
 
     var selectedTab by rememberSaveable {
         mutableStateOf(SocialTab.HOME)
@@ -122,7 +132,9 @@ private fun SocialSimApp() {
         ) {
             when (selectedTab) {
 
-                SocialTab.HOME -> HomeScreen()
+                SocialTab.HOME -> HomeScreen(
+                    postRepository = postRepository
+                )
 
                 SocialTab.EXPLORE -> ExploreScreen()
 
