@@ -1,6 +1,7 @@
 package com.socialsim.app.data.repository
 
 import androidx.room.withTransaction
+import com.socialsim.app.ai.roleplay.InvitationDecisionEngine
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.ConversationEntity
@@ -23,7 +24,8 @@ data class DirectMessageItem(
 )
 
 class DirectMessageRepository(
-    private val database: AppDatabase
+    private val database: AppDatabase,
+    private val invitationDecisionEngine: InvitationDecisionEngine? = null
 ) {
 
     private val accountDao = database.accountDao()
@@ -35,10 +37,6 @@ class DirectMessageRepository(
         return accountDao.getActiveAccounts()
     }
 
-    /**
-     * Returns direct conversations belonging to this account.
-     * The conversation title stores the other participant's unique username.
-     */
     fun observeConversations(
         accountId: String
     ): Flow<List<DirectConversationPreview>> {
@@ -77,10 +75,6 @@ class DirectMessageRepository(
         }
     }
 
-    /**
-     * Loads visible messages and resolves their sender accounts.
-     * Soft-deleted messages are excluded from the conversation display.
-     */
     fun observeMessages(
         conversationId: String
     ): Flow<List<DirectMessageItem>> {
@@ -106,12 +100,6 @@ class DirectMessageRepository(
         }
     }
 
-    /**
-     * Active Main/Alt accounts may start a conversation with another
-     * active account, including an AI account.
-     *
-     * Existing direct conversations are reused rather than duplicated.
-     */
     suspend fun openOrCreateDirectConversation(
         senderAccountId: String,
         recipientAccountId: String
@@ -212,9 +200,6 @@ class DirectMessageRepository(
         return newConversation.id
     }
 
-    /**
-     * Sends a text message as the currently selected Main/Alt account.
-     */
     suspend fun sendTextMessage(
         conversationId: String,
         senderAccountId: String,
@@ -285,13 +270,6 @@ class DirectMessageRepository(
         }
     }
 
-    /**
-     * Sends a structured event invitation to an AI account
-     * inside an existing direct conversation.
-     *
-     * Only Main/Alt identities may send invitations.
-     * The recipient must be an active AI account.
-     */
     suspend fun sendEventInvitation(
         conversationId: String,
         senderAccountId: String,
@@ -380,24 +358,42 @@ class DirectMessageRepository(
             location = cleanedLocation
         )
 
-        val encodedInvitation =
-            EventInvitationCodec.encode(invitation)
+        val invitationMessage = DirectMessageEntity(
+            conversationId = conversationId,
+            senderAccountId = senderAccountId,
+            content = EventInvitationCodec.encode(invitation),
+            messageType = "EVENT_INVITATION"
+        )
 
         database.withTransaction {
-            messageDao.insert(
-                DirectMessageEntity(
-                    conversationId = conversationId,
-                    senderAccountId = senderAccountId,
-                    content = encodedInvitation,
-                    messageType = "EVENT_INVITATION"
-                )
-            )
+            messageDao.insert(invitationMessage)
 
             conversationDao.update(
                 conversation.copy(
                     updatedAt = System.currentTimeMillis()
                 )
             )
+        }
+
+        /*
+         * The invitation is already safely stored.
+         * Character decision generation happens afterward so a model
+         * failure cannot undo or lose the invitation.
+         *
+         * If the local model is not assigned or cannot respond,
+         * the invitation remains PENDING.
+         */
+        val decisionEngine = invitationDecisionEngine
+
+        if (decisionEngine != null) {
+            try {
+                decisionEngine.decideInvitation(
+                    invitationMessageId = invitationMessage.id,
+                    recipientAccountId = recipient.id
+                )
+            } catch (_: Exception) {
+                // Keep the invitation pending if a decision cannot be made.
+            }
         }
     }
 }
