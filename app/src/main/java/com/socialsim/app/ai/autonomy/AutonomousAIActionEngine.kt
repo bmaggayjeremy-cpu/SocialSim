@@ -22,16 +22,6 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.min
 
-/**
- * Generates and executes one autonomous social action for one character.
- *
- * Each character gets an individually ranked timeline and account list.
- * Their own generated writing is also guided by their character profile,
- * interests, dislikes, personality, age/persona and relationships.
- *
- * This class does not schedule itself. WorkManager integration belongs
- * to the next Phase 6 batch.
- */
 class AutonomousAIActionEngine(
     private val database: AppDatabase,
     private val modelSwapper: LlamaModelSwapper
@@ -88,6 +78,13 @@ class AutonomousAIActionEngine(
         val personaDescription: String
     )
 
+    private data class GeneratedAction(
+        val action: String,
+        val content: String = "",
+        val postId: String = "",
+        val accountId: String = ""
+    )
+
     private val characterDao = database.characterDao()
     private val accountDao = database.accountDao()
     private val linkDao = database.characterAccountLinkDao()
@@ -126,20 +123,9 @@ class AutonomousAIActionEngine(
             memoryManager = memoryManager
         )
 
-    /**
-     * Generates and attempts to execute one action.
-     *
-     * The correct social model is selected dynamically:
-     * - Major character -> MAJOR_SOCIAL
-     * - NPC -> NPC_SOCIAL
-     *
-     * An NPC promoted to a major character automatically uses
-     * the major-character model on its next action.
-     */
     suspend fun performOneAction(
         characterId: String
     ): Result<AutonomousActionResult> {
-
         return try {
             Result.success(
                 performOneActionInternal(characterId)
@@ -206,7 +192,6 @@ class AutonomousAIActionEngine(
 
         val candidateAccounts =
             selectPersonalizedAccounts(
-                character = character,
                 ownAccountId = account.id,
                 profileWeights = profileWeights,
                 relationships = relationshipSignals
@@ -237,9 +222,7 @@ class AutonomousAIActionEngine(
             buildPersonalizedGenerationPrompt(
                 character = character,
                 profileWeights = profileWeights,
-                basePrompt = basePrompt,
-                candidatePosts = candidatePosts,
-                candidateAccounts = candidateAccounts
+                basePrompt = basePrompt
             )
 
         val generated =
@@ -250,8 +233,7 @@ class AutonomousAIActionEngine(
                 contextSize = MODEL_CONTEXT_SIZE
             ).getOrThrow()
 
-        val action =
-            parseAction(generated)
+        val action = parseAction(generated)
 
         return executeAction(
             character = character,
@@ -273,41 +255,13 @@ class AutonomousAIActionEngine(
         val positive = mutableMapOf<String, Double>()
         val negative = mutableMapOf<String, Double>()
 
-        addWeightedTerms(
-            positive,
-            character.likes,
-            6.0
-        )
+        addWeightedTerms(positive, character.likes, 6.0)
+        addWeightedTerms(positive, character.additionalTraits, 3.5)
+        addWeightedTerms(positive, character.personality, 2.5)
+        addWeightedTerms(positive, character.background, 2.0)
+        addWeightedTerms(positive, character.bio, 1.5)
 
-        addWeightedTerms(
-            positive,
-            character.additionalTraits,
-            3.5
-        )
-
-        addWeightedTerms(
-            positive,
-            character.personality,
-            2.5
-        )
-
-        addWeightedTerms(
-            positive,
-            character.background,
-            2.0
-        )
-
-        addWeightedTerms(
-            positive,
-            character.bio,
-            1.5
-        )
-
-        addWeightedTerms(
-            negative,
-            character.dislikes,
-            8.0
-        )
+        addWeightedTerms(negative, character.dislikes, 8.0)
 
         val personaText =
             listOf(
@@ -318,13 +272,8 @@ class AutonomousAIActionEngine(
                 character.additionalTraits,
                 character.likes,
                 character.dislikes
-            ).joinToString(" ")
-                .lowercase(Locale.ROOT)
+            ).joinToString(" ").lowercase(Locale.ROOT)
 
-        /*
-         * Age-based interests are relevance hints, not restrictions.
-         * Explicit character interests always have stronger weights.
-         */
         when {
             character.age <= 29 -> {
                 addWeightedTerms(
@@ -424,9 +373,7 @@ class AutonomousAIActionEngine(
         }
     }
 
-    private fun extractKeywords(
-        text: String
-    ): Set<String> {
+    private fun extractKeywords(text: String): Set<String> {
 
         val ignored = setOf(
             "the", "and", "for", "with", "from", "that",
@@ -450,12 +397,9 @@ class AutonomousAIActionEngine(
         weights: CharacterProfileWeights
     ): Double {
 
-        val words =
-            extractKeywords(text)
-
         var score = 0.0
 
-        for (word in words) {
+        for (word in extractKeywords(text)) {
             score += weights.positive[word] ?: 0.0
             score -= weights.negative[word] ?: 0.0
         }
@@ -464,7 +408,7 @@ class AutonomousAIActionEngine(
     }
 
     // =========================================================
-    // RELATIONSHIP PERSONALIZATION
+    // RELATIONSHIPS
     // =========================================================
 
     private suspend fun loadRelationshipSignals(
@@ -566,84 +510,85 @@ class AutonomousAIActionEngine(
                 .take(MAX_TIMELINE_SCAN)
                 .toList()
 
-        val now =
-            System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        val scored = mutableListOf<ScoredPost>()
 
-        val scored =
-            recentPosts.mapNotNull { post ->
+        // IMPORTANT: These lookups are suspend functions.
+        // A regular for loop allows them to be called safely.
+        for (post in recentPosts) {
 
-                val authorAccount =
-                    accountDao.getById(post.authorAccountId)
-                        ?: return@mapNotNull null
+            val authorAccount =
+                accountDao.getById(post.authorAccountId)
+                    ?: continue
 
-                if (!authorAccount.isActive) {
-                    return@mapNotNull null
+            if (!authorAccount.isActive) continue
+
+            val authorCharacterId =
+                post.authorCharacterId
+                    ?: linkDao.getByAccountId(authorAccount.id)
+                        ?.characterId
+
+            val authorCharacter =
+                if (authorCharacterId != null) {
+                    characterDao.getById(authorCharacterId)
+                } else {
+                    null
                 }
 
-                val authorCharacterId =
-                    post.authorCharacterId
-                        ?: linkDao.getByAccountId(authorAccount.id)
-                            ?.characterId
+            val relationship =
+                if (authorCharacterId != null) {
+                    relationships[authorCharacterId]
+                } else {
+                    null
+                }
 
-                val authorCharacter =
-                    authorCharacterId?.let {
-                        characterDao.getById(it)
-                    }
+            val contentScore =
+                scoreText(post.content, profileWeights)
 
-                val relationship =
-                    authorCharacterId?.let {
-                        relationships[it]
-                    }
+            val ageInHours =
+                (now - post.createdAt)
+                    .coerceAtLeast(0L) / 3_600_000.0
 
-                val contentScore =
+            val recencyScore =
+                when {
+                    ageInHours <= 1 -> 3.0
+                    ageInHours <= 6 -> 2.5
+                    ageInHours <= 24 -> 2.0
+                    ageInHours <= 72 -> 1.0
+                    else -> 0.0
+                }
+
+            val engagementScore =
+                min(post.likeCount, 100) * 0.025 +
+                    min(post.replyCount, 50) * 0.04
+
+            val relationshipBonus =
+                relationshipScore(relationship)
+
+            val authorProfileScore =
+                if (authorCharacter != null) {
                     scoreText(
-                        text = post.content,
-                        weights = profileWeights
-                    )
+                        listOf(
+                            authorCharacter.displayName,
+                            authorCharacter.bio,
+                            authorCharacter.personality,
+                            authorCharacter.likes,
+                            authorCharacter.additionalTraits
+                        ).joinToString(" "),
+                        profileWeights
+                    ) * 0.25
+                } else {
+                    0.0
+                }
 
-                val ageInHours =
-                    ((now - post.createdAt).coerceAtLeast(0L) /
-                        3_600_000.0)
+            val totalScore =
+                contentScore +
+                    recencyScore +
+                    engagementScore +
+                    relationshipBonus +
+                    authorProfileScore
 
-                val recencyScore =
-                    when {
-                        ageInHours <= 1 -> 3.0
-                        ageInHours <= 6 -> 2.5
-                        ageInHours <= 24 -> 2.0
-                        ageInHours <= 72 -> 1.0
-                        else -> 0.0
-                    }
-
-                val engagementScore =
-                    min(post.likeCount, 100) * 0.025 +
-                        min(post.replyCount, 50) * 0.04
-
-                val relationshipBonus =
-                    relationshipScore(relationship)
-
-                val authorProfileScore =
-                    if (authorCharacter != null) {
-                        scoreText(
-                            text = listOf(
-                                authorCharacter.displayName,
-                                authorCharacter.bio,
-                                authorCharacter.personality,
-                                authorCharacter.likes,
-                                authorCharacter.additionalTraits
-                            ).joinToString(" "),
-                            weights = profileWeights
-                        ) * 0.25
-                    } else {
-                        0.0
-                    }
-
-                val totalScore =
-                    contentScore +
-                        recencyScore +
-                        engagementScore +
-                        relationshipBonus +
-                        authorProfileScore
-
+            scored.add(
                 ScoredPost(
                     post = post,
                     score = totalScore,
@@ -653,7 +598,8 @@ class AutonomousAIActionEngine(
                     relationshipDescription =
                         describeRelationship(relationship)
                 )
-            }
+            )
+        }
 
         return scored
             .sortedWith(
@@ -668,7 +614,6 @@ class AutonomousAIActionEngine(
     // =========================================================
 
     private suspend fun selectPersonalizedAccounts(
-        character: CharacterEntity,
         ownAccountId: String,
         profileWeights: CharacterProfileWeights,
         relationships: Map<String, RelationshipSignal>
@@ -677,90 +622,93 @@ class AutonomousAIActionEngine(
         val activeAccounts =
             accountDao.getActiveAccounts().first()
 
-        val scored =
-            activeAccounts
-                .asSequence()
-                .filter { it.id != ownAccountId }
-                .filter { it.accountType == "AI" && it.isActive }
-                .mapNotNull { account ->
+        val scored = mutableListOf<ScoredAccount>()
 
-                    val linkedCharacterId =
-                        linkDao.getByAccountId(account.id)
-                            ?.characterId
+        // IMPORTANT: Character/account lookups are suspend functions.
+        // Do not put them inside mapNotNull or another regular lambda.
+        for (account in activeAccounts) {
 
-                    val linkedCharacter =
-                        linkedCharacterId?.let {
-                            characterDao.getById(it)
-                        }
+            if (account.id == ownAccountId) continue
+            if (account.accountType != "AI" || !account.isActive) continue
 
-                    if (
-                        linkedCharacter != null &&
-                        (!linkedCharacter.isActive ||
-                            linkedCharacter.isPaused)
-                    ) {
-                        return@mapNotNull null
-                    }
+            val linkedCharacterId =
+                linkDao.getByAccountId(account.id)
+                    ?.characterId
 
-                    val relationship =
-                        linkedCharacterId?.let {
-                            relationships[it]
-                        }
-
-                    val accountText =
-                        buildString {
-                            append(account.displayName)
-                            append(' ')
-                            append(account.username)
-                            append(' ')
-                            append(account.bio)
-
-                            linkedCharacter?.let {
-                                append(' ')
-                                append(it.displayName)
-                                append(' ')
-                                append(it.bio)
-                                append(' ')
-                                append(it.personality)
-                                append(' ')
-                                append(it.background)
-                                append(' ')
-                                append(it.likes)
-                                append(' ')
-                                append(it.additionalTraits)
-                            }
-                        }
-
-                    val interestScore =
-                        scoreText(
-                            text = accountText,
-                            weights = profileWeights
-                        )
-
-                    val relationshipBonus =
-                        relationshipScore(relationship)
-
-                    ScoredAccount(
-                        account = account,
-                        character = linkedCharacter,
-                        score = interestScore + relationshipBonus,
-                        relationshipDescription =
-                            describeRelationship(relationship)
-                    )
+            val linkedCharacter =
+                if (linkedCharacterId != null) {
+                    characterDao.getById(linkedCharacterId)
+                } else {
+                    null
                 }
-                .sortedWith(
-                    compareByDescending<ScoredAccount> { it.score }
-                        .thenBy {
-                            it.account.displayName.lowercase(Locale.ROOT)
-                        }
+
+            if (
+                linkedCharacter != null &&
+                (!linkedCharacter.isActive || linkedCharacter.isPaused)
+            ) {
+                continue
+            }
+
+            val relationship =
+                if (linkedCharacterId != null) {
+                    relationships[linkedCharacterId]
+                } else {
+                    null
+                }
+
+            val accountText =
+                buildString {
+                    append(account.displayName)
+                    append(' ')
+                    append(account.username)
+                    append(' ')
+                    append(account.bio)
+
+                    linkedCharacter?.let {
+                        append(' ')
+                        append(it.displayName)
+                        append(' ')
+                        append(it.bio)
+                        append(' ')
+                        append(it.personality)
+                        append(' ')
+                        append(it.background)
+                        append(' ')
+                        append(it.likes)
+                        append(' ')
+                        append(it.additionalTraits)
+                    }
+                }
+
+            val interestScore =
+                scoreText(accountText, profileWeights)
+
+            val relationshipBonus =
+                relationshipScore(relationship)
+
+            scored.add(
+                ScoredAccount(
+                    account = account,
+                    character = linkedCharacter,
+                    score = interestScore + relationshipBonus,
+                    relationshipDescription =
+                        describeRelationship(relationship)
                 )
-                .take(MAX_CANDIDATE_ACCOUNTS)
-                .toList()
+            )
+        }
 
         return scored
+            .sortedWith(
+                compareByDescending<ScoredAccount> { it.score }
+                    .thenBy {
+                        it.account.displayName.lowercase(Locale.ROOT)
+                    }
+            )
+            .take(MAX_CANDIDATE_ACCOUNTS)
     }
 
     // =========================================================
-    // PERSONALIZED PROMPT
+    // PERSONALIZED CONTEXT
     // =========================================================
 
     private fun buildInteractionContext(
@@ -775,7 +723,9 @@ class AutonomousAIActionEngine(
 
             appendLine("AUTONOMOUS SOCIAL FEED — PERSONALIZED VIEW")
             appendLine()
-            appendLine("This feed was ranked specifically for ${character.displayName}.")
+            appendLine(
+                "This feed was ranked specifically for ${character.displayName}."
+            )
             appendLine("Do not treat it as a generic shared timeline.")
             appendLine()
 
@@ -789,9 +739,7 @@ class AutonomousAIActionEngine(
                 appendLine("No established relationships yet.")
             } else {
                 relationships.values
-                    .sortedByDescending {
-                        relationshipScore(it)
-                    }
+                    .sortedByDescending { relationshipScore(it) }
                     .take(MAX_CANDIDATE_ACCOUNTS)
                     .forEach {
                         appendLine(
@@ -808,19 +756,16 @@ class AutonomousAIActionEngine(
                 appendLine("No suitable public posts are available.")
             } else {
                 candidatePosts.forEachIndexed { index, item ->
-                    appendLine(
-                        "${index + 1}. ID=${item.post.id}"
-                    )
+                    appendLine("${index + 1}. ID=${item.post.id}")
                     appendLine("Author: ${item.authorName}")
                     appendLine(
                         "Relationship: ${item.relationshipDescription}"
                     )
                     appendLine(
-                        "Relevance score: ${"%.2f".format(Locale.US, item.score)}"
+                        "Relevance score: " +
+                            "%.2f".format(Locale.US, item.score)
                     )
-                    appendLine(
-                        "Content: ${item.post.content.take(500)}"
-                    )
+                    appendLine("Content: ${item.post.content.take(500)}")
                     appendLine()
                 }
             }
@@ -850,7 +795,8 @@ class AutonomousAIActionEngine(
                         "Relationship: ${item.relationshipDescription}"
                     )
                     appendLine(
-                        "Relevance score: ${"%.2f".format(Locale.US, item.score)}"
+                        "Relevance score: " +
+                            "%.2f".format(Locale.US, item.score)
                     )
                     appendLine()
                 }
@@ -861,15 +807,17 @@ class AutonomousAIActionEngine(
     private fun buildPersonalizedGenerationPrompt(
         character: CharacterEntity,
         profileWeights: CharacterProfileWeights,
-        basePrompt: String,
-        candidatePosts: List<ScoredPost>,
-        candidateAccounts: List<ScoredAccount>
+        basePrompt: String
     ): String {
 
         return buildString {
 
-            appendLine("You are controlling one specific fictional social-media character.")
-            appendLine("You must behave as this character, not as a generic assistant.")
+            appendLine(
+                "You are controlling one specific fictional social-media character."
+            )
+            appendLine(
+                "You must behave as this character, not as a generic assistant."
+            )
             appendLine()
 
             appendLine("IDENTITY AND PERSONALITY:")
@@ -923,9 +871,7 @@ class AutonomousAIActionEngine(
             appendLine(
                 "Prefer a relevant action over an action performed only to stay active."
             )
-            appendLine(
-                "If nothing feels natural, choose NONE."
-            )
+            appendLine("If nothing feels natural, choose NONE.")
             appendLine()
 
             appendLine("CONTENT LENGTH LIMITS:")
@@ -937,24 +883,20 @@ class AutonomousAIActionEngine(
             appendLine("OUTPUT FORMAT:")
             appendLine("Return exactly one JSON object.")
             appendLine("Do not use Markdown fences or explanations.")
-            appendLine(
-                """POST: {"action":"POST","content":"..."}"""
-            )
-            appendLine(
-                """LIKE: {"action":"LIKE","postId":"..."}"""
-            )
+            appendLine("""POST: {"action":"POST","content":"..."}""")
+            appendLine("""LIKE: {"action":"LIKE","postId":"..."}""")
             appendLine(
                 """COMMENT: {"action":"COMMENT","postId":"...","content":"..."}"""
             )
             appendLine(
                 """DM: {"action":"DM","accountId":"...","content":"..."}"""
             )
-            appendLine(
-                """NONE: {"action":"NONE"}"""
-            )
+            appendLine("""NONE: {"action":"NONE"}""")
             appendLine()
 
-            appendLine("Only use post IDs and account IDs from the supplied candidate lists.")
+            appendLine(
+                "Only use post IDs and account IDs from the supplied candidate lists."
+            )
             appendLine("Never invent an ID.")
             appendLine()
 
@@ -987,25 +929,15 @@ class AutonomousAIActionEngine(
     }
 
     // =========================================================
-    // MODEL RESPONSE PARSING
+    // RESPONSE PARSING
     // =========================================================
-
-    private data class GeneratedAction(
-        val action: String,
-        val content: String = "",
-        val postId: String = "",
-        val accountId: String = ""
-    )
 
     private fun parseAction(
         generatedText: String
     ): GeneratedAction {
 
-        val start =
-            generatedText.indexOf('{')
-
-        val end =
-            generatedText.lastIndexOf('}')
+        val start = generatedText.indexOf('{')
+        val end = generatedText.lastIndexOf('}')
 
         if (start < 0 || end <= start) {
             return GeneratedAction(action = "NONE")
@@ -1014,14 +946,14 @@ class AutonomousAIActionEngine(
         val jsonText =
             generatedText.substring(start, end + 1)
 
-        val json =
-            JSONObject(jsonText)
+        val json = JSONObject(jsonText)
 
         val action =
             json.optString("action", "NONE")
                 .uppercase(Locale.ROOT)
 
         return when (action) {
+
             "POST" -> GeneratedAction(
                 action = action,
                 content = json.optString("content", "")
@@ -1149,9 +1081,8 @@ class AutonomousAIActionEngine(
     ): AutonomousActionResult {
 
         val selected =
-            candidates.firstOrNull {
-                it.post.id == postId
-            } ?: return invalidCandidate("LIKE")
+            candidates.firstOrNull { it.post.id == postId }
+                ?: return invalidCandidate("LIKE")
 
         val post =
             postDao.getById(selected.post.id)
@@ -1225,9 +1156,8 @@ class AutonomousAIActionEngine(
     ): AutonomousActionResult {
 
         val selected =
-            candidates.firstOrNull {
-                it.post.id == postId
-            } ?: return invalidCandidate("COMMENT")
+            candidates.firstOrNull { it.post.id == postId }
+                ?: return invalidCandidate("COMMENT")
 
         val parentPost =
             postDao.getById(selected.post.id)
@@ -1397,25 +1327,30 @@ class AutonomousAIActionEngine(
         recipientAccountId: String
     ): ConversationEntity {
 
-        val existing =
+        val conversations =
             conversationDao.getAll()
                 .first()
-                .filter {
-                    it.conversationType == "DIRECT"
-                }
-                .firstOrNull { conversation ->
+                .filter { it.conversationType == "DIRECT" }
 
-                    val participants =
-                        participantDao.getParticipants(
-                            conversation.id
-                        ).first()
+        var existing: ConversationEntity? = null
 
-                    val participantIds =
-                        participants.map { it.accountId }.toSet()
+        for (conversation in conversations) {
 
-                    participantIds ==
-                        setOf(senderAccountId, recipientAccountId)
-                }
+            val participants =
+                participantDao.getParticipants(conversation.id)
+                    .first()
+
+            val participantIds =
+                participants.map { it.accountId }.toSet()
+
+            if (
+                participantIds ==
+                setOf(senderAccountId, recipientAccountId)
+            ) {
+                existing = conversation
+                break
+            }
+        }
 
         if (existing != null) {
             return existing
@@ -1454,6 +1389,7 @@ class AutonomousAIActionEngine(
     ) = AutonomousActionResult(
         actionType = action,
         performed = false,
-        detail = "The selected item was unavailable or was not an approved candidate."
+        detail =
+            "The selected item was unavailable or was not an approved candidate."
     )
 }
