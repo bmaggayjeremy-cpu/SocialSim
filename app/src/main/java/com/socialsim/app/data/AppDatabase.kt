@@ -18,6 +18,7 @@ import com.socialsim.app.data.entity.*
         RelationshipEntity::class,
         PostEntity::class,
         PostLikeEntity::class,
+        FollowEntity::class,
         PollEntity::class,
         PollOptionEntity::class,
         PollVoteEntity::class,
@@ -28,7 +29,7 @@ import com.socialsim.app.data.entity.*
         MediaReferenceEntity::class,
         ActivityLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -46,6 +47,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun postDao(): PostDao
 
     abstract fun postInteractionDao(): PostInteractionDao
+
+    abstract fun followDao(): FollowDao
 
     abstract fun pollDao(): PollDao
 
@@ -111,6 +114,51 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS account_follows (
+                        id TEXT NOT NULL,
+                        followerAccountId TEXT NOT NULL,
+                        followedAccountId TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY(id),
+                        FOREIGN KEY(followerAccountId)
+                            REFERENCES accounts(id)
+                            ON UPDATE NO ACTION
+                            ON DELETE CASCADE,
+                        FOREIGN KEY(followedAccountId)
+                            REFERENCES accounts(id)
+                            ON UPDATE NO ACTION
+                            ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS
+                    index_account_follows_followerAccountId_followedAccountId
+                    ON account_follows(
+                        followerAccountId,
+                        followedAccountId
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS
+                    index_account_follows_followedAccountId
+                    ON account_follows(followedAccountId)
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -123,7 +171,10 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3
+                    )
                     .build()
 
                 INSTANCE = instance
