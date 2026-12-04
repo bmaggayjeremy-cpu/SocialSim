@@ -33,8 +33,6 @@ object AutonomyScheduler {
      * Starts observing autonomy settings.
      *
      * This should be called once when the application starts.
-     * The observer remains active for the lifetime of the
-     * application process.
      */
     fun startObserving(context: Context) {
 
@@ -69,6 +67,10 @@ object AutonomyScheduler {
                             UNIQUE_WORK_NAME
                         )
 
+                        // Do not accumulate offline time while paused.
+                        CatchUpSimulator(appContext)
+                            .resetCheckpoint()
+
                     } else {
 
                         val intervalMinutes =
@@ -83,8 +85,7 @@ object AutonomyScheduler {
                                 TimeUnit.MINUTES
                             ).build()
 
-                        // UPDATE replaces the existing schedule
-                        // without creating duplicate periodic jobs.
+                        // UPDATE prevents duplicate periodic schedules.
                         workManager.enqueueUniquePeriodicWork(
                             UNIQUE_WORK_NAME,
                             ExistingPeriodicWorkPolicy.UPDATE,
