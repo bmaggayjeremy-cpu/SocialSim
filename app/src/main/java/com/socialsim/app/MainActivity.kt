@@ -42,7 +42,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Initialize the permanent local Room database.
         val database = AppDatabase.getDatabase(applicationContext)
 
         setContent {
@@ -72,7 +71,8 @@ private fun SocialSimApp(
     val postRepository = remember(database) {
         PostRepository(
             postDao = database.postDao(),
-            accountDao = database.accountDao()
+            accountDao = database.accountDao(),
+            characterDao = database.characterDao()
         )
     }
 
@@ -90,16 +90,13 @@ private fun SocialSimApp(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 SocialTab.entries.forEach { tab ->
-
                     NavigationBarItem(
                         selected = selectedTab == tab,
-
                         onClick = {
                             selectedTab = tab
 
@@ -108,46 +105,41 @@ private fun SocialSimApp(
                                 editingCharacterId = null
                             }
                         },
-
                         icon = {
                             Icon(
                                 imageVector = tab.icon,
                                 contentDescription = tab.title
                             )
                         },
-
                         label = {
                             Text(tab.title)
                         },
-
                         alwaysShowLabel = true
                     )
                 }
             }
         }
     ) { innerPadding ->
-
         Box(
             modifier = Modifier.padding(innerPadding)
         ) {
             when (selectedTab) {
-
                 SocialTab.HOME -> HomeScreen(
                     postRepository = postRepository
                 )
 
                 SocialTab.EXPLORE -> ExploreScreen()
 
-                SocialTab.CREATE -> CreateScreen()
+                SocialTab.CREATE -> CreateScreen(
+                    postRepository = postRepository
+                )
 
                 SocialTab.MESSAGES -> MessagesScreen()
 
                 SocialTab.PROFILE -> ProfileScreen()
 
                 SocialTab.MANAGE -> {
-
                     if (showCharacterCreator) {
-
                         CharacterCreatorScreen(
                             characterId = editingCharacterId,
                             onBack = {
@@ -155,12 +147,9 @@ private fun SocialSimApp(
                                 editingCharacterId = null
                             }
                         )
-
                     } else {
-
                         ManageScreen(
                             onOpenCharacterCreator = { characterId ->
-
                                 editingCharacterId = characterId
                                 showCharacterCreator = true
                             }
