@@ -1,6 +1,5 @@
 package com.socialsim.app.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -8,33 +7,57 @@ import androidx.compose.runtime.Composable
 
 private val DarkColors = darkColorScheme(
     primary = SocialPrimary,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF073A5B),
+    onPrimaryContainer = SocialText,
+
     secondary = SocialSecondary,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFF102B3B),
+    onSecondaryContainer = SocialText,
+
     background = SocialBackground,
-    surface = SocialSurface,
-    surfaceVariant = SocialSurfaceVariant,
-    onPrimary = SocialBackground,
-    onSecondary = SocialBackground,
     onBackground = SocialText,
+
+    surface = SocialSurface,
     onSurface = SocialText,
+
+    surfaceVariant = SocialSurfaceVariant,
     onSurfaceVariant = SocialMutedText,
-    error = SocialError
+
+    outline = SocialOutline,
+    outlineVariant = SocialDivider,
+
+    error = SocialError,
+    onError = Color.White,
+
+    surfaceTint = SocialPrimary
 )
 
 private val LightColors = lightColorScheme(
     primary = SocialPrimary,
+    onPrimary = Color.White,
     secondary = SocialSecondary,
+    onSecondary = Color.White,
+
     background = SocialLightBackground,
-    surface = SocialLightSurface,
-    onPrimary = SocialLightSurface,
     onBackground = SocialLightText,
+
+    surface = SocialLightSurface,
     onSurface = SocialLightText,
+
+    surfaceVariant = Color(0xFFF0F3F4),
     onSurfaceVariant = SocialLightMuted,
+
+    outline = Color(0xFFCFD9DE),
+    outlineVariant = Color(0xFFE1E8ED),
+
     error = SocialError
 )
 
 @Composable
 fun SocialSimTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
