@@ -36,6 +36,7 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
+import com.socialsim.app.data.repository.GroupChatRepository
 import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.RelationshipRepository
@@ -125,6 +126,12 @@ private fun SocialSimApp(
 
     val directMessageRepository = remember(database) {
         DirectMessageRepository(
+            database = database
+        )
+    }
+
+    val groupChatRepository = remember(database) {
+        GroupChatRepository(
             database = database
         )
     }
@@ -266,6 +273,7 @@ private fun SocialSimApp(
 
                 SocialTab.MESSAGES -> MessagesScreen(
                     repository = directMessageRepository,
+                    groupChatRepository = groupChatRepository,
                     activeIdentityStore = activeIdentityStore
                 )
 
