@@ -9,11 +9,10 @@ import com.socialsim.app.data.repository.AutonomySettingsStore
 import kotlinx.coroutines.flow.first
 
 /**
- * Background worker for SocialSim autonomy.
+ * Checks character eligibility and prepares a bounded
+ * catch-up plan for the current autonomy cycle.
  *
- * This batch checks which characters are eligible for
- * autonomous activity. Actual AI generation and activity
- * simulation are intentionally handled by later batches.
+ * Actual AI-generated actions are not performed yet.
  */
 class AutonomyWorker(
     appContext: Context,
@@ -21,45 +20,46 @@ class AutonomyWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val settingsStore = AutonomySettingsStore(
-            applicationContext
-        )
 
-        val settings = settingsStore.settings.first()
+        val settingsStore =
+            AutonomySettingsStore(applicationContext)
+
+        val settings =
+            settingsStore.settings.first()
 
         // Global pause always takes priority.
         if (!settings.isEnabled) {
             return Result.success(
                 workDataOf(
                     "autonomy_enabled" to false,
-                    "eligible_character_count" to 0
+                    "eligible_character_count" to 0,
+                    "catch_up_simulated" to false,
+                    "catch_up_action_budget" to 0
                 )
             )
         }
 
-        val database = AppDatabase.getDatabase(
-            applicationContext
-        )
+        val database =
+            AppDatabase.getDatabase(applicationContext)
 
-        val characters = database.characterDao()
-            .getAll()
-            .first()
+        val characters =
+            database.characterDao()
+                .getAll()
+                .first()
 
-        var eligibleCharacterCount = 0
+        val eligibleCharacterIds =
+            mutableListOf<String>()
 
         for (character in characters) {
 
-            // Ignore inactive characters.
             if (!character.isActive) {
                 continue
             }
 
-            // Respect the existing emergency pause.
             if (character.isPaused) {
                 continue
             }
 
-            // Respect the individual autonomy override.
             val characterEnabled =
                 settingsStore
                     .characterAutonomyEnabled(character.id)
@@ -69,13 +69,36 @@ class AutonomyWorker(
                 continue
             }
 
-            eligibleCharacterCount++
+            eligibleCharacterIds.add(character.id)
         }
+
+        val catchUpPlan =
+            CatchUpSimulator(applicationContext).createPlan(
+                settings = settings,
+                eligibleCharacterCount = eligibleCharacterIds.size
+            )
 
         return Result.success(
             workDataOf(
                 "autonomy_enabled" to true,
-                "eligible_character_count" to eligibleCharacterCount
+
+                "eligible_character_count" to
+                    catchUpPlan.eligibleCharacterCount,
+
+                "catch_up_simulated" to
+                    catchUpPlan.shouldSimulate,
+
+                "catch_up_elapsed_ms" to
+                    catchUpPlan.elapsedMillis,
+
+                "catch_up_simulated_ms" to
+                    catchUpPlan.simulatedMillis,
+
+                "catch_up_skipped_ms" to
+                    catchUpPlan.skippedMillis,
+
+                "catch_up_action_budget" to
+                    catchUpPlan.actionBudget
             )
         )
     }
