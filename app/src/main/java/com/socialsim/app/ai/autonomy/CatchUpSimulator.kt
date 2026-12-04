@@ -25,16 +25,18 @@ data class CatchUpPlan(
 )
 
 /**
- * Calculates bounded catch-up plans.
+ * Calculates bounded autonomous execution plans.
  *
- * A plan is not considered completed until completeCycle()
- * is called after the future simulation work finishes.
+ * Creating a plan does not complete a cycle.
+ * The worker must call completeCycle() after
+ * successful action execution.
  */
 class CatchUpSimulator(
     private val context: Context
 ) {
 
     companion object {
+
         private val LAST_RUN_AT =
             longPreferencesKey("last_autonomy_run_at")
 
@@ -48,16 +50,23 @@ class CatchUpSimulator(
         nowMillis: Long = System.currentTimeMillis()
     ): CatchUpPlan {
 
-        val safeNow = nowMillis.coerceAtLeast(0L)
+        val safeNow =
+            nowMillis.coerceAtLeast(0L)
 
         val previousRunAt =
-            context.socialSimCatchUpDataStore.data.first()[LAST_RUN_AT]
+            context.socialSimCatchUpDataStore
+                .data
+                .first()[LAST_RUN_AT]
 
         val eligibleCount =
             eligibleCharacterCount.coerceAtLeast(0)
 
-        // First run establishes the starting point.
+        // -----------------------------------------------------
+        // FIRST RUN: establish the initial baseline.
+        // -----------------------------------------------------
+
         if (previousRunAt == null) {
+
             saveCheckpoint(safeNow)
 
             return CatchUpPlan(
@@ -79,22 +88,9 @@ class CatchUpSimulator(
                 0L
             }
 
-        // If catch-up is disabled, discard the accumulated
-        // period by moving the checkpoint forward.
-        if (!settings.catchUpEnabled) {
-            saveCheckpoint(safeNow)
-
-            return CatchUpPlan(
-                previousRunAt = previousRunAt,
-                currentRunAt = safeNow,
-                elapsedMillis = elapsedMillis,
-                simulatedMillis = 0L,
-                skippedMillis = elapsedMillis,
-                eligibleCharacterCount = eligibleCount,
-                actionBudget = 0,
-                shouldSimulate = false
-            )
-        }
+        // -----------------------------------------------------
+        // APPLY USER-DEFINED LIMITS.
+        // -----------------------------------------------------
 
         val maximumHours =
             settings.maxCatchUpHours.coerceIn(
@@ -111,22 +107,61 @@ class CatchUpSimulator(
         val maximumCatchUpMillis =
             maximumHours.toLong() * MILLIS_PER_HOUR
 
+        // -----------------------------------------------------
+        // CATCH-UP DISABLED:
+        // Skip offline time but still allow normal scheduled
+        // autonomous activity.
+        //
+        // Do NOT save the checkpoint here. The worker will
+        // save it only after successful action execution.
+        // -----------------------------------------------------
+
+        if (!settings.catchUpEnabled) {
+
+            val shouldSimulate =
+                eligibleCount > 0
+
+            return CatchUpPlan(
+                previousRunAt = previousRunAt,
+                currentRunAt = safeNow,
+                elapsedMillis = elapsedMillis,
+                simulatedMillis = 0L,
+                skippedMillis = elapsedMillis,
+                eligibleCharacterCount = eligibleCount,
+                actionBudget =
+                    if (shouldSimulate) maximumActions else 0,
+                shouldSimulate = shouldSimulate
+            )
+        }
+
+        // -----------------------------------------------------
+        // CATCH-UP ENABLED:
+        // Only simulate the permitted offline window.
+        // -----------------------------------------------------
+
         val permittedMillis =
-            elapsedMillis.coerceAtMost(maximumCatchUpMillis)
+            elapsedMillis.coerceAtMost(
+                maximumCatchUpMillis
+            )
 
         val skippedMillis =
-            (elapsedMillis - permittedMillis).coerceAtLeast(0L)
+            (elapsedMillis - permittedMillis)
+                .coerceAtLeast(0L)
 
         val shouldSimulate =
             permittedMillis > 0L &&
                 eligibleCount > 0
 
         val actionBudget =
-            if (shouldSimulate) maximumActions else 0
+            if (shouldSimulate) {
+                maximumActions
+            } else {
+                0
+            }
 
+        // IMPORTANT:
         // Do not advance the checkpoint here.
-        // The later action-processing batch must call
-        // completeCycle() after its work succeeds.
+        // The worker must complete the actions first.
 
         return CatchUpPlan(
             previousRunAt = previousRunAt,
@@ -141,24 +176,31 @@ class CatchUpSimulator(
     }
 
     /**
-     * Marks the current cycle as completed.
+     * Marks the current cycle as successfully completed.
      *
-     * Future AI-action processing must call this only
-     * after its bounded work has finished successfully.
+     * This must only be called after the worker has
+     * completed its scheduled autonomous action attempts.
      */
     suspend fun completeCycle(
         completedAtMillis: Long = System.currentTimeMillis()
     ) {
-        saveCheckpoint(completedAtMillis.coerceAtLeast(0L))
+        saveCheckpoint(
+            completedAtMillis.coerceAtLeast(0L)
+        )
     }
 
     /**
      * Resets the catch-up clock during a global pause.
+     *
+     * This prevents paused time from being simulated
+     * after the user resumes autonomy.
      */
     suspend fun resetCheckpoint(
         nowMillis: Long = System.currentTimeMillis()
     ) {
-        saveCheckpoint(nowMillis.coerceAtLeast(0L))
+        saveCheckpoint(
+            nowMillis.coerceAtLeast(0L)
+        )
     }
 
     private suspend fun saveCheckpoint(
