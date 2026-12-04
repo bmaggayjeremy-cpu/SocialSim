@@ -6,6 +6,8 @@ import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.ConversationEntity
 import com.socialsim.app.data.entity.ConversationParticipantEntity
 import com.socialsim.app.data.entity.DirectMessageEntity
+import com.socialsim.app.data.model.EventInvitation
+import com.socialsim.app.data.model.EventInvitationCodec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -272,6 +274,122 @@ class DirectMessageRepository(
                     senderAccountId = senderAccountId,
                     content = cleanedContent,
                     messageType = "TEXT"
+                )
+            )
+
+            conversationDao.update(
+                conversation.copy(
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    /**
+     * Sends a structured event invitation to an AI account
+     * inside an existing direct conversation.
+     *
+     * Only Main/Alt identities may send invitations.
+     * The recipient must be an active AI account.
+     */
+    suspend fun sendEventInvitation(
+        conversationId: String,
+        senderAccountId: String,
+        activityScenario: String,
+        location: String
+    ) {
+
+        val cleanedActivity = activityScenario.trim()
+        val cleanedLocation = location.trim()
+
+        require(cleanedActivity.isNotEmpty()) {
+            "Describe the activity or scenario."
+        }
+
+        require(cleanedLocation.isNotEmpty()) {
+            "Enter a location for the invitation."
+        }
+
+        val sender = accountDao.getById(senderAccountId)
+            ?: throw IllegalArgumentException(
+                "Your sending account no longer exists."
+            )
+
+        require(sender.isActive) {
+            "Your sending account is inactive."
+        }
+
+        require(
+            sender.accountType.trim().uppercase() in setOf("MAIN", "ALT")
+        ) {
+            "Only your active Main or Alt account can send invitations."
+        }
+
+        val conversation = conversationDao.getById(conversationId)
+            ?: throw IllegalArgumentException(
+                "This conversation no longer exists."
+            )
+
+        require(
+            conversation.conversationType.equals(
+                "DIRECT",
+                ignoreCase = true
+            )
+        ) {
+            "Event invitations can only be sent in direct conversations."
+        }
+
+        val participants = participantDao
+            .getParticipants(conversationId)
+            .first()
+
+        require(
+            participants.any {
+                it.accountId == senderAccountId
+            }
+        ) {
+            "Your active account is not a participant in this conversation."
+        }
+
+        val otherParticipants = participants.filter {
+            it.accountId != senderAccountId
+        }
+
+        require(otherParticipants.size == 1) {
+            "This direct conversation does not have exactly one recipient."
+        }
+
+        val recipient = accountDao.getById(
+            otherParticipants.first().accountId
+        ) ?: throw IllegalArgumentException(
+            "The invitation recipient could not be found."
+        )
+
+        require(recipient.isActive) {
+            "The invitation recipient is inactive."
+        }
+
+        require(
+            recipient.accountType.trim().uppercase() == "AI"
+        ) {
+            "Event invitations can only be sent to AI accounts."
+        }
+
+        val invitation = EventInvitation(
+            activityScenario = cleanedActivity,
+            location = cleanedLocation
+        )
+
+        val encodedInvitation =
+            EventInvitationCodec.encode(invitation)
+
+        database.withTransaction {
+            messageDao.insert(
+                DirectMessageEntity(
+                    conversationId = conversationId,
+                    senderAccountId = senderAccountId,
+                    content = encodedInvitation,
+                    messageType = "EVENT_INVITATION"
                 )
             )
 
