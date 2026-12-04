@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
@@ -18,11 +20,13 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Card
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.socialsim.app.ai.memory.CharacterMemoryManager
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.prompt.CharacterPromptBuilder
@@ -380,49 +387,6 @@ private fun SocialSimApp(
 
         floatingActionButton = {
             if (
-                selectedTab == SocialTab.MANAGE &&
-                !showCharacterCreator &&
-                !showAIModeration &&
-                !showRelationshipManagement &&
-                !showBackupRestore &&
-                !showStorageManagement
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    FloatingActionButton(
-                        onClick = {
-                            showAIModeration = true
-                        }
-                    ) {
-                        Text("AI Moderation")
-                    }
-
-                    FloatingActionButton(
-                        onClick = {
-                            showRelationshipManagement = true
-                        }
-                    ) {
-                        Text("Relationships")
-                    }
-
-                    FloatingActionButton(
-                        onClick = {
-                            showBackupRestore = true
-                        }
-                    ) {
-                        Text("Backup & Restore")
-                    }
-
-                    FloatingActionButton(
-                        onClick = {
-                            showStorageManagement = true
-                        }
-                    ) {
-                        Text("Storage Management")
-                    }
-                }
-            } else if (
                 selectedTab == SocialTab.MESSAGES &&
                 !showRoleplayScene
             ) {
@@ -463,7 +427,15 @@ private fun SocialSimApp(
                             )
                         },
                         label = {
-                            Text(tab.title)
+                            Text(
+                                text = tab.title,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         },
                         alwaysShowLabel = true
                     )
@@ -563,17 +535,151 @@ private fun SocialSimApp(
                                 }
 
                                 else -> {
-                                    ManageScreen(
-                                        onOpenCharacterCreator = { characterId ->
-                                            editingCharacterId = characterId
-                                            showCharacterCreator = true
+                                    Column(
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        ManageQuickActionGrid(
+                                            onOpenAIModeration = {
+                                                showAIModeration = true
+                                            },
+                                            onOpenRelationships = {
+                                                showRelationshipManagement = true
+                                            },
+                                            onOpenBackupRestore = {
+                                                showBackupRestore = true
+                                            },
+                                            onOpenStorageManagement = {
+                                                showStorageManagement = true
+                                            }
+                                        )
+
+                                        Box(
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            ManageScreen(
+                                                onOpenCharacterCreator = { characterId ->
+                                                    editingCharacterId = characterId
+                                                    showCharacterCreator = true
+                                                }
+                                            )
                                         }
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManageQuickActionGrid(
+    onOpenAIModeration: () -> Unit,
+    onOpenRelationships: () -> Unit,
+    onOpenBackupRestore: () -> Unit,
+    onOpenStorageManagement: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = 8.dp
+            ),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "MANAGE SHORTCUTS",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ManageActionCard(
+                title = "AI Moderation",
+                description = "Review AI moderation activity",
+                onClick = onOpenAIModeration,
+                modifier = Modifier.weight(1f)
+            )
+
+            ManageActionCard(
+                title = "Relationships",
+                description = "View and manage character bonds",
+                onClick = onOpenRelationships,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ManageActionCard(
+                title = "Backup & Restore",
+                description = "Protect or restore your world",
+                onClick = onOpenBackupRestore,
+                modifier = Modifier.weight(1f)
+            )
+
+            ManageActionCard(
+                title = "Storage Management",
+                description = "Review app storage usage",
+                onClick = onOpenStorageManagement,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManageActionCard(
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            OutlinedButton(
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Open",
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
