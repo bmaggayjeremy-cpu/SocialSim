@@ -120,13 +120,10 @@ fun ManageScreen(
             val role = selectedRole
 
             if (uri != null && role != null) {
-
                 scope.launch {
-
                     pickerMessage = "Checking selected model..."
 
                     try {
-
                         context.contentResolver.takePersistableUriPermission(
                             uri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -140,7 +137,6 @@ fun ManageScreen(
                         }
 
                         if (!info.isValidGguf) {
-
                             pickerMessage =
                                 "${info.displayName}: ${info.validationMessage}"
 
@@ -148,7 +144,6 @@ fun ManageScreen(
                                 validationResults + (role to info)
 
                         } else {
-
                             assignmentStore.saveAssignment(
                                 role = role,
                                 fileUri = uri.toString(),
@@ -164,7 +159,6 @@ fun ManageScreen(
                         }
 
                     } catch (exception: Exception) {
-
                         pickerMessage =
                             exception.message
                                 ?: "Could not access the selected model file."
@@ -178,18 +172,15 @@ fun ManageScreen(
         }
 
     LaunchedEffect(assignments) {
-
         val updatedResults =
             mutableMapOf<ModelRole, ModelFileInfo>()
 
         for ((role, assignment) in assignments) {
-
             if (!role.usesGguf) {
                 continue
             }
 
             try {
-
                 val info = withContext(Dispatchers.IO) {
                     ModelFileValidator.inspect(
                         context = context,
@@ -208,7 +199,6 @@ fun ManageScreen(
     }
 
     LaunchedEffect(localDream) {
-
         while (true) {
             localDream.checkHealth()
             delay(10000L)
@@ -236,14 +226,13 @@ fun ManageScreen(
             subtitle = "SocialSim administration"
         )
 
-        // Character management
         Text(
             text = "Character management",
             style = MaterialTheme.typography.titleLarge
         )
 
         Text(
-            text = "Create and edit the characters who live in your SocialSim world.",
+            text = "Create a character from scratch or import an existing character card or text file.",
             style = MaterialTheme.typography.bodyMedium
         )
 
@@ -253,11 +242,10 @@ fun ManageScreen(
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Create Character")
+            Text("Create or Import Character")
         }
 
         if (characters.isEmpty()) {
-
             Card(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -267,13 +255,10 @@ fun ManageScreen(
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-
         } else {
-
             characters
                 .sortedBy { it.displayName.lowercase() }
                 .forEach { character ->
-
                     CharacterManagementCard(
                         character = character,
                         onEdit = {
@@ -294,16 +279,13 @@ fun ManageScreen(
         )
 
         ModelRole.entries.forEach { role ->
-
             Card(
                 modifier = Modifier.fillMaxWidth()
             ) {
-
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-
                     Text(
                         text = role.displayName,
                         style = MaterialTheme.typography.titleMedium
@@ -315,7 +297,6 @@ fun ManageScreen(
                     )
 
                     if (role.usesGguf) {
-
                         val assignment = assignments[role]
                         val validation = validationResults[role]
 
@@ -357,7 +338,6 @@ fun ManageScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-
                             Button(
                                 onClick = {
                                     selectedRole = role
@@ -393,7 +373,6 @@ fun ManageScreen(
                         }
 
                     } else {
-
                         Text(
                             text = localDreamStatus.message,
                             color = if (localDreamStatus.isReady) {
@@ -447,7 +426,6 @@ fun ManageScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-
                 Text(
                     text = runtimeStatus.state.name,
                     style = MaterialTheme.typography.titleMedium
@@ -488,9 +466,7 @@ fun ManageScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-
                 if (allRequiredModelsReady) {
-
                     Text(
                         text = "Required models passed file validation.",
                         color = MaterialTheme.colorScheme.primary,
@@ -498,13 +474,11 @@ fun ManageScreen(
                     )
 
                     Text(
-                        text = "The model-assignment safety gate is clear. " +
-                            "Autonomy controls will be implemented in a later phase.",
+                        text = "The model-assignment safety gate is clear. Autonomy controls will be implemented in a later phase.",
                         style = MaterialTheme.typography.bodyMedium
                     )
 
                 } else {
-
                     Text(
                         text = "Waiting for assigned models",
                         color = MaterialTheme.colorScheme.error,
@@ -512,15 +486,12 @@ fun ManageScreen(
                     )
 
                     Text(
-                        text = "Major Character Social AI, NPC Social AI, " +
-                            "and Roleplay AI must each have an accessible, " +
-                            "validated GGUF file before the safety gate can clear.",
+                        text = "Major Character Social AI, NPC Social AI, and Roleplay AI must each have an accessible, validated GGUF file before the safety gate can clear.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
 
                 requiredRoles.forEach { role ->
-
                     val ready =
                         assignments.containsKey(role) &&
                             validationResults[role]?.isValidGguf == true
