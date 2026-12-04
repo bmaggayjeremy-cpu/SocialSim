@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
@@ -74,6 +75,13 @@ private fun SocialSimApp(
             accountDao = database.accountDao(),
             characterDao = database.characterDao(),
             interactionDao = database.postInteractionDao()
+        )
+    }
+
+    val followRepository = remember(database) {
+        FollowRepository(
+            accountDao = database.accountDao(),
+            followDao = database.followDao()
         )
     }
 
@@ -137,7 +145,9 @@ private fun SocialSimApp(
                     postRepository = postRepository
                 )
 
-                SocialTab.EXPLORE -> ExploreScreen()
+                SocialTab.EXPLORE -> ExploreScreen(
+                    followRepository = followRepository
+                )
 
                 SocialTab.CREATE -> CreateScreen(
                     postRepository = postRepository
