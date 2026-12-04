@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.socialsim.app.data.model.EventInvitationCodec
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.GroupChatRepository
@@ -149,6 +150,18 @@ private fun DirectMessagesContent(
         mutableStateOf("")
     }
 
+    var invitationActivity by remember {
+        mutableStateOf("")
+    }
+
+    var invitationLocation by remember {
+        mutableStateOf("")
+    }
+
+    var showInvitationForm by remember {
+        mutableStateOf(false)
+    }
+
     var statusMessage by remember {
         mutableStateOf("")
     }
@@ -156,6 +169,12 @@ private fun DirectMessagesContent(
     val selectedConversation = conversations.firstOrNull {
         it.conversation.id == selectedConversationId
     }
+
+    val isAIConversation =
+        selectedConversation?.otherAccount
+            ?.accountType
+            ?.trim()
+            ?.equals("AI", ignoreCase = true) == true
 
     val messagesFlow = remember(selectedConversationId) {
         if (selectedConversationId != null) {
@@ -173,6 +192,9 @@ private fun DirectMessagesContent(
         selectedConversationId = null
         selectedRecipientId = ""
         messageText = ""
+        invitationActivity = ""
+        invitationLocation = ""
+        showInvitationForm = false
         statusMessage = ""
     }
 
@@ -184,6 +206,7 @@ private fun DirectMessagesContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (selectedConversationId == null) {
+
             Text(
                 text = "Direct Messages",
                 style = MaterialTheme.typography.headlineMedium
@@ -351,7 +374,9 @@ private fun DirectMessagesContent(
                     }
                 }
             }
+
         } else {
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -377,6 +402,9 @@ private fun DirectMessagesContent(
                     onClick = {
                         selectedConversationId = null
                         messageText = ""
+                        invitationActivity = ""
+                        invitationLocation = ""
+                        showInvitationForm = false
                         statusMessage = ""
                     }
                 ) {
@@ -403,6 +431,7 @@ private fun DirectMessagesContent(
                 }
             } else {
                 messages.forEach { item ->
+
                     val isOwnMessage =
                         item.message.senderAccountId == activeAccountId
 
@@ -424,16 +453,179 @@ private fun DirectMessagesContent(
                                 color = MaterialTheme.colorScheme.primary
                             )
 
-                            Text(
-                                text = item.message.content,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
+                            if (
+                                item.message.messageType.equals(
+                                    "EVENT_INVITATION",
+                                    ignoreCase = true
+                                )
+                            ) {
+                                val invitation =
+                                    EventInvitationCodec.decodeOrNull(
+                                        item.message.content
+                                    )
+
+                                if (invitation != null) {
+                                    Text(
+                                        text = "Event invitation",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+
+                                    Text(
+                                        text = "Activity / scenario",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+
+                                    Text(
+                                        text = invitation.activityScenario,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+
+                                    Text(
+                                        text = "Location",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+
+                                    Text(
+                                        text = invitation.location,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+
+                                    Text(
+                                        text = "Status: ${invitation.status}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                } else {
+                                    Text(
+                                        text = "This event invitation could not be displayed.",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = item.message.content,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
                         }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
+
+            if (isAIConversation) {
+                OutlinedButton(
+                    onClick = {
+                        showInvitationForm = !showInvitationForm
+                        statusMessage = ""
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (showInvitationForm) {
+                            "Close event invitation"
+                        } else {
+                            "Send event invitation"
+                        }
+                    )
+                }
+
+                if (showInvitationForm) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Event invitation",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+
+                            Text(
+                                text = "Invite this AI account to an activity or scenario.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+
+                            OutlinedTextField(
+                                value = invitationActivity,
+                                onValueChange = {
+                                    invitationActivity = it
+                                    statusMessage = ""
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = {
+                                    Text("Activity / scenario")
+                                },
+                                placeholder = {
+                                    Text("Example: Go on a cafe date")
+                                },
+                                minLines = 2,
+                                maxLines = 4
+                            )
+
+                            OutlinedTextField(
+                                value = invitationLocation,
+                                onValueChange = {
+                                    invitationLocation = it
+                                    statusMessage = ""
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = {
+                                    Text("Location")
+                                },
+                                placeholder = {
+                                    Text("Example: A cafe in the city")
+                                },
+                                minLines = 1,
+                                maxLines = 2
+                            )
+
+                            Button(
+                                onClick = {
+                                    val accountId = activeAccountId
+                                    val conversationId =
+                                        selectedConversationId
+
+                                    if (
+                                        accountId != null &&
+                                        conversationId != null
+                                    ) {
+                                        scope.launch {
+                                            try {
+                                                repository.sendEventInvitation(
+                                                    conversationId = conversationId,
+                                                    senderAccountId = accountId,
+                                                    activityScenario = invitationActivity,
+                                                    location = invitationLocation
+                                                )
+
+                                                invitationActivity = ""
+                                                invitationLocation = ""
+                                                showInvitationForm = false
+                                                statusMessage =
+                                                    "Event invitation sent."
+                                            } catch (exception: Exception) {
+                                                statusMessage =
+                                                    exception.message
+                                                        ?: "Could not send this invitation."
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = invitationActivity.isNotBlank() &&
+                                    invitationLocation.isNotBlank() &&
+                                    activeAccountId != null,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Send invitation")
+                            }
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = messageText,
