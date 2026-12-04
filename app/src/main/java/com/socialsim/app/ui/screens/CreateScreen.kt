@@ -34,44 +34,67 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.ActiveIdentityStore
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
 fun CreateScreen(
-    postRepository: PostRepository
+    postRepository: PostRepository,
+    activeIdentityStore: ActiveIdentityStore
 ) {
-    val accounts by postRepository.activeAccounts.collectAsStateWithLifecycle(
+    val allAccounts by postRepository.activeAccounts.collectAsStateWithLifecycle(
         initialValue = emptyList()
     )
+
+    val accounts = activeIdentityStore.selectableAccounts(allAccounts)
+
+    val activeAccountIdValue by activeIdentityStore.activeAccountId
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    val selectedAccountId = activeAccountIdValue.orEmpty()
 
     val characters by postRepository.characters.collectAsStateWithLifecycle(
         initialValue = emptyList()
     )
 
-    var selectedAccountId by remember { mutableStateOf("") }
-    var selectedCharacterId by remember { mutableStateOf("") }
-    var content by remember { mutableStateOf("") }
-    var editingPostId by remember { mutableStateOf<String?>(null) }
+    var selectedCharacterId by remember {
+        mutableStateOf("")
+    }
 
-    var accountMenuExpanded by remember { mutableStateOf(false) }
-    var characterMenuExpanded by remember { mutableStateOf(false) }
+    var content by remember {
+        mutableStateOf("")
+    }
 
-    var pendingDeletePostId by remember { mutableStateOf<String?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var isSaving by remember { mutableStateOf(false) }
+    var editingPostId by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var characterMenuExpanded by remember {
+        mutableStateOf(false)
+    }
+
+    var pendingDeletePostId by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var statusMessage by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var isSaving by remember {
+        mutableStateOf(false)
+    }
 
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(accounts) {
-        if (
-            accounts.isNotEmpty() &&
-            accounts.none { it.id == selectedAccountId }
-        ) {
-            selectedAccountId = accounts.firstOrNull { it.isMain }?.id
-                ?: accounts.first().id
-        }
+    LaunchedEffect(selectedAccountId) {
+        editingPostId = null
+        content = ""
+        selectedCharacterId = ""
+        pendingDeletePostId = null
+        statusMessage = null
     }
 
     val accountPosts by postRepository
@@ -102,51 +125,14 @@ fun CreateScreen(
 
         item {
             Text(
-                text = "Posting account",
+                text = selectedAccount?.let {
+                    "Posting as ${it.displayName} (@${it.username})"
+                } ?: "Select a Main or Alt identity in Profile before creating posts.",
                 style = MaterialTheme.typography.titleSmall
             )
 
-            Box {
-                OutlinedButton(
-                    onClick = { accountMenuExpanded = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = accounts.isNotEmpty()
-                ) {
-                    Text(
-                        selectedAccount?.let {
-                            "${it.displayName} (@${it.username})"
-                        } ?: "No active account available"
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = accountMenuExpanded,
-                    onDismissRequest = {
-                        accountMenuExpanded = false
-                    }
-                ) {
-                    accounts.forEach { account ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${account.displayName} (@${account.username})"
-                                )
-                            },
-                            onClick = {
-                                selectedAccountId = account.id
-                                editingPostId = null
-                                content = ""
-                                selectedCharacterId = ""
-                                accountMenuExpanded = false
-                                statusMessage = null
-                            }
-                        )
-                    }
-                }
-            }
-
             Text(
-                text = "This account owns the post.",
+                text = "This account owns the post. AI accounts cannot be selected here.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -325,7 +311,7 @@ fun CreateScreen(
         if (selectedAccountId.isBlank()) {
             item {
                 Text(
-                    "Create or activate an account before publishing posts."
+                    "Create or activate a Main or Alt account before publishing posts."
                 )
             }
         } else if (accountPosts.isEmpty()) {
