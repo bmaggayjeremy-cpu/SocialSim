@@ -1,5 +1,8 @@
 package com.socialsim.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,12 +29,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import com.socialsim.app.ai.importer.CharacterImportParser
+import com.socialsim.app.ai.importer.CharacterImportValidator
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
-import com.socialsim.app.data.entity.CharacterSnapshotEntity
 import com.socialsim.app.data.repository.CharacterRepository
 import com.socialsim.app.data.validation.CharacterValidator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.random.Random
@@ -117,8 +123,102 @@ fun CharacterCreatorScreen(
         mutableStateOf(false)
     }
 
+    var isImporting by remember {
+        mutableStateOf(false)
+    }
+
     var message by remember {
         mutableStateOf<String?>(null)
+    }
+
+    var importNotice by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    val importPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+
+        if (uri != null) {
+            scope.launch {
+                isImporting = true
+                message = null
+                importNotice = "Reading character file..."
+
+                try {
+                    val fileName = context.contentResolver.query(
+                        uri,
+                        arrayOf(
+                            android.provider.OpenableColumns.DISPLAY_NAME
+                        ),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            cursor.getString(0)
+                        } else {
+                            "character.json"
+                        }
+                    } ?: "character.json"
+
+                    val imported = withContext(Dispatchers.IO) {
+                        CharacterImportParser.parse(
+                            context,
+                            uri,
+                            fileName
+                        )
+                    }
+
+                    val validation =
+                        CharacterImportValidator.validate(imported)
+
+                    if (!validation.isValid) {
+                        message = validation.errors.joinToString("\n")
+                        importNotice =
+                            "The file was read, but some required information needs attention."
+                    } else {
+                        username = imported.username
+                        displayName = imported.displayName
+                        age = (imported.age ?: 18).toString()
+                        bio = imported.bio
+                        gender = imported.gender
+                        sexuality = imported.sexuality
+                        maritalStatus = imported.maritalStatus
+                        personality = imported.personality
+                        background = imported.background
+                        likes = imported.likes
+                        dislikes = imported.dislikes
+                        additionalTraits = imported.additionalTraits
+
+                        isMajorCharacter = true
+
+                        importNotice = buildString {
+                            append(
+                                "Imported as ${imported.sourceFormat}. " +
+                                    "Review and edit every field before saving."
+                            )
+
+                            if (validation.warnings.isNotEmpty()) {
+                                append("\n\n")
+                                append(
+                                    validation.warnings.joinToString("\n")
+                                )
+                            }
+                        }
+
+                        message = null
+                    }
+
+                } catch (exception: Exception) {
+                    importNotice = null
+                    message = exception.message
+                        ?: "Could not import this character file."
+                } finally {
+                    isImporting = false
+                }
+            }
+        }
     }
 
     LaunchedEffect(characterId) {
@@ -145,6 +245,7 @@ fun CharacterCreatorScreen(
                     dislikes = character.dislikes
                     additionalTraits = character.additionalTraits
                 }
+
             } catch (exception: Exception) {
                 message = exception.message
                     ?: "Could not load this character."
@@ -199,7 +300,13 @@ fun CharacterCreatorScreen(
         username = "character_${UUID.randomUUID().toString().take(6)}"
         age = Random.nextInt(18, 36).toString()
         bio = "Just someone looking for new experiences and meaningful connections."
-        gender = listOf("Woman", "Man", "Non-binary").random()
+
+        gender = listOf(
+            "Woman",
+            "Man",
+            "Non-binary"
+        ).random()
+
         sexuality = listOf(
             "Straight",
             "Bisexual",
@@ -208,21 +315,25 @@ fun CharacterCreatorScreen(
             "Pansexual",
             "Prefer not to say"
         ).random()
+
         maritalStatus = listOf(
             "Single",
             "In a relationship",
             "Married",
             "Complicated"
         ).random()
+
         personality = personalities.random()
         background = backgrounds.random()
         likes = interests.random()
+
         dislikes = listOf(
             "Dishonesty, unnecessary drama, and disrespect",
             "Being ignored, rude behavior, and broken promises",
             "Crowded places, negativity, and unfair treatment",
             "Boredom, dishonesty, and people who judge others"
         ).random()
+
         additionalTraits = listOf(
             "Enjoys spontaneous adventures and meaningful conversations.",
             "Has a playful sense of humor and remembers small details.",
@@ -231,6 +342,7 @@ fun CharacterCreatorScreen(
         ).random()
 
         message = "Random character generated. You can edit every field."
+        importNotice = null
     }
 
     fun saveCharacter() {
@@ -253,7 +365,8 @@ fun CharacterCreatorScreen(
         }
 
         if (characterId != null && originalCharacter == null) {
-            message = "The original character could not be loaded. Nothing was saved."
+            message =
+                "The original character could not be loaded. Nothing was saved."
             return
         }
 
@@ -319,7 +432,8 @@ fun CharacterCreatorScreen(
                 ) {
                     "That username is already in use. Please choose another."
                 } else {
-                    exception.message ?: "Could not save this character."
+                    exception.message
+                        ?: "Could not save this character."
                 }
 
                 isSaving = false
@@ -337,6 +451,7 @@ fun CharacterCreatorScreen(
             CircularProgressIndicator()
             Text("Loading character...")
         }
+
         return
     }
 
@@ -347,6 +462,7 @@ fun CharacterCreatorScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+
         ScreenHeading(
             title = if (characterId == null) {
                 "Create Character"
@@ -355,6 +471,53 @@ fun CharacterCreatorScreen(
             },
             subtitle = "Build a character for your SocialSim world"
         )
+
+        if (characterId == null) {
+            Text(
+                text = "Import an existing character",
+                style = MaterialTheme.typography.titleMedium
+            )
+
+            Text(
+                text = "Supported files: SillyTavern/TavernAI V1 and V2 JSON cards, SocialSim JSON, and plain-text TXT.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            OutlinedButton(
+                onClick = {
+                    importPicker.launch(
+                        arrayOf(
+                            "application/json",
+                            "text/plain",
+                            "text/*",
+                            "*/*"
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSaving && !isImporting
+            ) {
+                Text(
+                    if (isImporting) {
+                        "Importing..."
+                    } else {
+                        "Choose JSON or TXT File"
+                    }
+                )
+            }
+
+            if (isImporting) {
+                CircularProgressIndicator()
+            }
+
+            if (importNotice != null) {
+                Text(
+                    text = importNotice ?: "",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
 
         Text(
             text = "Character type",
@@ -508,7 +671,7 @@ fun CharacterCreatorScreen(
         OutlinedButton(
             onClick = { randomizeCharacter() },
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isSaving
+            enabled = !isSaving && !isImporting
         ) {
             Text("Randomize Character")
         }
@@ -524,7 +687,7 @@ fun CharacterCreatorScreen(
         Button(
             onClick = { saveCharacter() },
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isSaving
+            enabled = !isSaving && !isImporting
         ) {
             Text(
                 if (isSaving) {
@@ -540,7 +703,7 @@ fun CharacterCreatorScreen(
         OutlinedButton(
             onClick = onBack,
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isSaving
+            enabled = !isSaving && !isImporting
         ) {
             Text("Cancel")
         }
