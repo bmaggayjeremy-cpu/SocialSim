@@ -22,6 +22,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,12 +33,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.socialsim.app.ai.memory.CharacterMemoryManager
+import com.socialsim.app.ai.model.ModelAssignmentStore
+import com.socialsim.app.ai.prompt.CharacterPromptBuilder
+import com.socialsim.app.ai.roleplay.InvitationDecisionEngine
+import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.GroupChatRepository
 import com.socialsim.app.data.repository.MajorAIModerationRepository
+import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
@@ -50,7 +57,10 @@ import com.socialsim.app.ui.screens.MessagesScreen
 import com.socialsim.app.ui.screens.ProfileScreen
 import com.socialsim.app.ui.screens.RelationshipManagementScreen
 import com.socialsim.app.ui.theme.SocialSimTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -92,6 +102,58 @@ private fun SocialSimApp(
         )
     }
 
+    /*
+     * Shared local model runtime for invitation decisions.
+     * The runtime loads a model only when a character needs to respond.
+     */
+    val modelAssignmentStore = remember(appContext) {
+        ModelAssignmentStore(appContext)
+    }
+
+    val llamaModelSwapper = remember(
+        appContext,
+        modelAssignmentStore
+    ) {
+        LlamaModelSwapper(
+            context = appContext,
+            assignmentStore = modelAssignmentStore
+        )
+    }
+
+    val memoryRepository = remember(database) {
+        MemoryRepository(
+            memoryDao = database.memoryDao(),
+            characterDao = database.characterDao()
+        )
+    }
+
+    val characterMemoryManager = remember(memoryRepository) {
+        CharacterMemoryManager(memoryRepository)
+    }
+
+    val characterPromptBuilder = remember(
+        database,
+        characterMemoryManager
+    ) {
+        CharacterPromptBuilder(
+            characterDao = database.characterDao(),
+            relationshipDao = database.relationshipDao(),
+            memoryManager = characterMemoryManager
+        )
+    }
+
+    val invitationDecisionEngine = remember(
+        database,
+        characterPromptBuilder,
+        llamaModelSwapper
+    ) {
+        InvitationDecisionEngine(
+            database = database,
+            promptBuilder = characterPromptBuilder,
+            modelSwapper = llamaModelSwapper
+        )
+    }
+
     val postRepository = remember(database) {
         PostRepository(
             postDao = database.postDao(),
@@ -124,9 +186,13 @@ private fun SocialSimApp(
         )
     }
 
-    val directMessageRepository = remember(database) {
+    val directMessageRepository = remember(
+        database,
+        invitationDecisionEngine
+    ) {
         DirectMessageRepository(
-            database = database
+            database = database,
+            invitationDecisionEngine = invitationDecisionEngine
         )
     }
 
@@ -134,6 +200,14 @@ private fun SocialSimApp(
         GroupChatRepository(
             database = database
         )
+    }
+
+    DisposableEffect(llamaModelSwapper) {
+        onDispose {
+            CoroutineScope(Dispatchers.IO).launch {
+                llamaModelSwapper.shutdown()
+            }
+        }
     }
 
     LaunchedEffect(activeIdentityStore, database) {
