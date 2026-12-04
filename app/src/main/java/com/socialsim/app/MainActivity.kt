@@ -3,7 +3,9 @@ package com.socialsim.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
@@ -29,11 +31,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
@@ -42,6 +46,7 @@ import com.socialsim.app.ui.screens.HomeScreen
 import com.socialsim.app.ui.screens.ManageScreen
 import com.socialsim.app.ui.screens.MessagesScreen
 import com.socialsim.app.ui.screens.ProfileScreen
+import com.socialsim.app.ui.screens.RelationshipManagementScreen
 import com.socialsim.app.ui.theme.SocialSimTheme
 import kotlinx.coroutines.flow.first
 
@@ -109,6 +114,14 @@ private fun SocialSimApp(
         )
     }
 
+    val relationshipRepository = remember(database) {
+        RelationshipRepository(
+            characterDao = database.characterDao(),
+            relationshipDao = database.relationshipDao(),
+            memoryDao = database.memoryDao()
+        )
+    }
+
     LaunchedEffect(activeIdentityStore, database) {
         val savedId = activeIdentityStore.activeAccountId.first()
 
@@ -149,6 +162,10 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showRelationshipManagement by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var editingCharacterId by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -160,14 +177,27 @@ private fun SocialSimApp(
             if (
                 selectedTab == SocialTab.MANAGE &&
                 !showCharacterCreator &&
-                !showAIModeration
+                !showAIModeration &&
+                !showRelationshipManagement
             ) {
-                FloatingActionButton(
-                    onClick = {
-                        showAIModeration = true
-                    }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("AI Moderation")
+                    FloatingActionButton(
+                        onClick = {
+                            showAIModeration = true
+                        }
+                    ) {
+                        Text("AI Moderation")
+                    }
+
+                    FloatingActionButton(
+                        onClick = {
+                            showRelationshipManagement = true
+                        }
+                    ) {
+                        Text("Relationships")
+                    }
                 }
             }
         },
@@ -186,6 +216,7 @@ private fun SocialSimApp(
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
                                 showAIModeration = false
+                                showRelationshipManagement = false
                                 editingCharacterId = null
                             }
                         },
@@ -235,6 +266,15 @@ private fun SocialSimApp(
 
                 SocialTab.MANAGE -> {
                     when {
+                        showRelationshipManagement -> {
+                            RelationshipManagementScreen(
+                                repository = relationshipRepository,
+                                onBack = {
+                                    showRelationshipManagement = false
+                                }
+                            )
+                        }
+
                         showAIModeration -> {
                             AIModerationScreen(
                                 repository = majorAIModerationRepository,
