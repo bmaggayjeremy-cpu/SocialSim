@@ -30,11 +30,78 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
+import com.socialsim.app.data.repository.GroupChatRepository
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
 fun MessagesScreen(
+    repository: DirectMessageRepository,
+    groupChatRepository: GroupChatRepository,
+    activeIdentityStore: ActiveIdentityStore
+) {
+    var selectedSection by remember {
+        mutableStateOf("DIRECT")
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (selectedSection == "DIRECT") {
+                Button(
+                    onClick = { selectedSection = "DIRECT" },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Direct")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { selectedSection = "DIRECT" },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Direct")
+                }
+            }
+
+            if (selectedSection == "GROUPS") {
+                Button(
+                    onClick = { selectedSection = "GROUPS" },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Groups")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { selectedSection = "GROUPS" },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Groups")
+                }
+            }
+        }
+
+        when (selectedSection) {
+            "GROUPS" -> GroupChatScreen(
+                repository = groupChatRepository,
+                activeIdentityStore = activeIdentityStore
+            )
+
+            else -> DirectMessagesContent(
+                repository = repository,
+                activeIdentityStore = activeIdentityStore
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectMessagesContent(
     repository: DirectMessageRepository,
     activeIdentityStore: ActiveIdentityStore
 ) {
@@ -118,7 +185,7 @@ fun MessagesScreen(
     ) {
         if (selectedConversationId == null) {
             Text(
-                text = "Messages",
+                text = "Direct Messages",
                 style = MaterialTheme.typography.headlineMedium
             )
 
