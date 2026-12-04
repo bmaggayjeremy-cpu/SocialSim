@@ -55,6 +55,7 @@ import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
+import com.socialsim.app.ui.screens.BackupRestoreScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
 import com.socialsim.app.ui.screens.ExploreScreen
@@ -336,6 +337,10 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showBackupRestore by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var editingCharacterId by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -348,7 +353,8 @@ private fun SocialSimApp(
                 selectedTab == SocialTab.MANAGE &&
                 !showCharacterCreator &&
                 !showAIModeration &&
-                !showRelationshipManagement
+                !showRelationshipManagement &&
+                !showBackupRestore
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -367,6 +373,14 @@ private fun SocialSimApp(
                         }
                     ) {
                         Text("Relationships")
+                    }
+
+                    FloatingActionButton(
+                        onClick = {
+                            showBackupRestore = true
+                        }
+                    ) {
+                        Text("Backup & Restore")
                     }
                 }
             } else if (
@@ -394,6 +408,7 @@ private fun SocialSimApp(
                         onClick = {
                             selectedTab = tab
                             showRoleplayScene = false
+                            showBackupRestore = false
 
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
@@ -425,81 +440,93 @@ private fun SocialSimApp(
         Box(
             modifier = Modifier.padding(innerPadding)
         ) {
-            if (showRoleplayScene) {
-                RoleplaySceneScreen(
-                    repository = roleplaySceneRepository,
-                    imageRepository = roleplayImageRepository,
-                    localDreamBridge = localDreamBridge,
-                    onBack = {
-                        showRoleplayScene = false
-                    }
-                )
-            } else {
-                when (selectedTab) {
-                    SocialTab.HOME -> HomeScreen(
-                        postRepository = postRepository,
-                        activeIdentityStore = activeIdentityStore
+            when {
+                showBackupRestore -> {
+                    BackupRestoreScreen(
+                        onBack = {
+                            showBackupRestore = false
+                        }
                     )
+                }
 
-                    SocialTab.EXPLORE -> ExploreScreen(
-                        followRepository = followRepository,
-                        activeIdentityStore = activeIdentityStore
+                showRoleplayScene -> {
+                    RoleplaySceneScreen(
+                        repository = roleplaySceneRepository,
+                        imageRepository = roleplayImageRepository,
+                        localDreamBridge = localDreamBridge,
+                        onBack = {
+                            showRoleplayScene = false
+                        }
                     )
+                }
 
-                    SocialTab.CREATE -> CreateScreen(
-                        postRepository = postRepository,
-                        activeIdentityStore = activeIdentityStore
-                    )
+                else -> {
+                    when (selectedTab) {
+                        SocialTab.HOME -> HomeScreen(
+                            postRepository = postRepository,
+                            activeIdentityStore = activeIdentityStore
+                        )
 
-                    SocialTab.MESSAGES -> MessagesScreen(
-                        repository = directMessageRepository,
-                        groupChatRepository = groupChatRepository,
-                        activeIdentityStore = activeIdentityStore
-                    )
+                        SocialTab.EXPLORE -> ExploreScreen(
+                            followRepository = followRepository,
+                            activeIdentityStore = activeIdentityStore
+                        )
 
-                    SocialTab.PROFILE -> ProfileScreen(
-                        activeIdentityStore = activeIdentityStore,
-                        activeAccountsFlow =
-                            database.accountDao().getActiveAccounts()
-                    )
+                        SocialTab.CREATE -> CreateScreen(
+                            postRepository = postRepository,
+                            activeIdentityStore = activeIdentityStore
+                        )
 
-                    SocialTab.MANAGE -> {
-                        when {
-                            showRelationshipManagement -> {
-                                RelationshipManagementScreen(
-                                    repository = relationshipRepository,
-                                    onBack = {
-                                        showRelationshipManagement = false
-                                    }
-                                )
-                            }
+                        SocialTab.MESSAGES -> MessagesScreen(
+                            repository = directMessageRepository,
+                            groupChatRepository = groupChatRepository,
+                            activeIdentityStore = activeIdentityStore
+                        )
 
-                            showAIModeration -> {
-                                AIModerationScreen(
-                                    repository = majorAIModerationRepository,
-                                    onBack = {
-                                        showAIModeration = false
-                                    }
-                                )
-                            }
+                        SocialTab.PROFILE -> ProfileScreen(
+                            activeIdentityStore = activeIdentityStore,
+                            activeAccountsFlow =
+                                database.accountDao().getActiveAccounts()
+                        )
 
-                            showCharacterCreator -> {
-                                CharacterCreatorScreen(
-                                    characterId = editingCharacterId,
-                                    onBack = {
-                                        showCharacterCreator = false
-                                        editingCharacterId = null
-                                    }
-                                )
-                            }
+                        SocialTab.MANAGE -> {
+                            when {
+                                showRelationshipManagement -> {
+                                    RelationshipManagementScreen(
+                                        repository = relationshipRepository,
+                                        onBack = {
+                                            showRelationshipManagement = false
+                                        }
+                                    )
+                                }
 
-                            else -> {
-                                ManageScreen(
-                                    onOpenCharacterCreator = { characterId ->
-                                        editingCharacterId = characterId
-                                        showCharacterCreator = true
-                                    }
-                                )
+                                showAIModeration -> {
+                                    AIModerationScreen(
+                                        repository = majorAIModerationRepository,
+                                        onBack = {
+                                            showAIModeration = false
+                                        }
+                                    )
+                                }
+
+                                showCharacterCreator -> {
+                                    CharacterCreatorScreen(
+                                        characterId = editingCharacterId,
+                                        onBack = {
+                                            showCharacterCreator = false
+                                            editingCharacterId = null
+                                        }
+                                    )
+                                }
+
+                                else -> {
+                                    ManageScreen(
+                                        onOpenCharacterCreator = { characterId ->
+                                            editingCharacterId = characterId
+                                            showCharacterCreator = true
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
