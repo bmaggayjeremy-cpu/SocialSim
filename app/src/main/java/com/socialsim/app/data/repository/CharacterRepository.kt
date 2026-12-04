@@ -5,6 +5,8 @@ import com.socialsim.app.data.dao.CharacterSnapshotDao
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.CharacterSnapshotEntity
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONArray
+import org.json.JSONObject
 
 class CharacterRepository(
     private val characterDao: CharacterDao,
@@ -50,13 +52,28 @@ class CharacterRepository(
         )
     }
 
+    /**
+     * Saves the immutable starting point for a newly created character.
+     *
+     * The current Character Creator creates a character before any memories
+     * or relationships can be attached. The empty arrays are therefore the
+     * exact initial memory and relationship state for that creation flow.
+     */
     suspend fun saveCreationSnapshot(
         characterId: String,
         snapshotJson: String
     ) {
+        val profile = JSONObject(snapshotJson)
+
+        val completeSnapshot = JSONObject()
+            .put("snapshotVersion", 2)
+            .put("profile", profile)
+            .put("memories", JSONArray())
+            .put("relationships", JSONArray())
+
         val snapshot = CharacterSnapshotEntity(
             characterId = characterId,
-            snapshotJson = snapshotJson
+            snapshotJson = completeSnapshot.toString()
         )
 
         snapshotDao.save(snapshot)
