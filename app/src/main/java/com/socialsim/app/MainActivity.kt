@@ -72,7 +72,8 @@ private fun SocialSimApp(
         PostRepository(
             postDao = database.postDao(),
             accountDao = database.accountDao(),
-            characterDao = database.characterDao()
+            characterDao = database.characterDao(),
+            interactionDao = database.postInteractionDao()
         )
     }
 
@@ -90,13 +91,16 @@ private fun SocialSimApp(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 SocialTab.entries.forEach { tab ->
+
                     NavigationBarItem(
                         selected = selectedTab == tab,
+
                         onClick = {
                             selectedTab = tab
 
@@ -105,25 +109,30 @@ private fun SocialSimApp(
                                 editingCharacterId = null
                             }
                         },
+
                         icon = {
                             Icon(
                                 imageVector = tab.icon,
                                 contentDescription = tab.title
                             )
                         },
+
                         label = {
                             Text(tab.title)
                         },
+
                         alwaysShowLabel = true
                     )
                 }
             }
         }
     ) { innerPadding ->
+
         Box(
             modifier = Modifier.padding(innerPadding)
         ) {
             when (selectedTab) {
+
                 SocialTab.HOME -> HomeScreen(
                     postRepository = postRepository
                 )
@@ -139,7 +148,9 @@ private fun SocialSimApp(
                 SocialTab.PROFILE -> ProfileScreen()
 
                 SocialTab.MANAGE -> {
+
                     if (showCharacterCreator) {
+
                         CharacterCreatorScreen(
                             characterId = editingCharacterId,
                             onBack = {
@@ -147,9 +158,12 @@ private fun SocialSimApp(
                                 editingCharacterId = null
                             }
                         )
+
                     } else {
+
                         ManageScreen(
                             onOpenCharacterCreator = { characterId ->
+
                                 editingCharacterId = characterId
                                 showCharacterCreator = true
                             }
