@@ -8,6 +8,7 @@ import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.AutonomySettingsStore
+import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
@@ -233,6 +234,23 @@ class AutonomyWorker(
 
                 if (actionResult.performed) {
                     actionsSucceeded++
+
+                    /*
+                     * Notify only after the action has completed.
+                     * NONE and unsuccessful actions never notify.
+                     */
+                    if (
+                        actionResult.actionType == "POST" ||
+                        actionResult.actionType == "COMMENT"
+                    ) {
+                        SocialNotificationManager.notifyCharacterActivity(
+                            characterName = character.displayName,
+                            activityType = actionResult.actionType,
+                            detail = actionResult.detail,
+                            notificationKey =
+                                "${characterId}_${System.currentTimeMillis()}"
+                        )
+                    }
                 }
             }
 
