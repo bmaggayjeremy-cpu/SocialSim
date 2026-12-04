@@ -3,22 +3,28 @@ package com.socialsim.app.data.repository
 import com.socialsim.app.data.dao.AccountDao
 import com.socialsim.app.data.dao.CharacterDao
 import com.socialsim.app.data.dao.PostDao
+import com.socialsim.app.data.dao.PostInteractionDao
+import com.socialsim.app.data.entity.AccountEntity
+import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.PostEntity
+import com.socialsim.app.data.entity.PostLikeEntity
 import com.socialsim.app.data.model.FeedPost
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 
-/**
- * Handles local post creation and management, and supplies the Home timeline.
- *
- * The account is the database owner of every post. A character can optionally
- * be recorded as the visible author while the owning account remains attached.
- */
+data class FeedComment(
+    val post: PostEntity,
+    val author: AccountEntity?,
+    val authorCharacter: CharacterEntity?
+)
+
 class PostRepository(
     private val postDao: PostDao,
     private val accountDao: AccountDao,
-    private val characterDao: CharacterDao
+    private val characterDao: CharacterDao,
+    private val interactionDao: PostInteractionDao
 ) {
+
     val activeAccounts = accountDao.getActiveAccounts()
 
     val characters = characterDao.getAll()
@@ -29,18 +35,24 @@ class PostRepository(
             accountDao.getAll(),
             characterDao.getAll()
         ) { posts, accounts, characters ->
+
             val accountsById = accounts.associateBy { it.id }
             val charactersById = characters.associateBy { it.id }
 
             posts
                 .asSequence()
-                .filter { it.visibility.equals("PUBLIC", ignoreCase = true) }
+                .filter { post ->
+                    post.parentPostId == null &&
+                        post.visibility.equals("PUBLIC", ignoreCase = true)
+                }
                 .sortedByDescending { it.createdAt }
                 .map { post ->
                     FeedPost(
                         post = post,
                         author = accountsById[post.authorAccountId],
-                        authorCharacter = post.authorCharacterId?.let(charactersById::get)
+                        authorCharacter = post.authorCharacterId?.let(
+                            charactersById::get
+                        )
                     )
                 }
                 .toList()
@@ -50,12 +62,17 @@ class PostRepository(
         return postDao.getForAccount(accountId)
     }
 
+    // -----------------------------
+    // POST CREATION AND MANAGEMENT
+    // -----------------------------
+
     suspend fun createTextPost(
         accountId: String,
         characterId: String?,
         content: String
     ) {
         val cleanedContent = content.trim()
+
         require(cleanedContent.isNotEmpty()) {
             "A post cannot be empty."
         }
@@ -88,6 +105,7 @@ class PostRepository(
         content: String
     ) {
         val cleanedContent = content.trim()
+
         require(cleanedContent.isNotEmpty()) {
             "A post cannot be empty."
         }
@@ -134,5 +152,115 @@ class PostRepository(
         }
 
         postDao.archive(postId)
+    }
+
+    // -----------------------------
+    // LIKES
+    // -----------------------------
+
+    fun isLiked(
+        postId: String,
+        accountId: String
+    ): Flow<Boolean> {
+        return interactionDao.isLiked(postId, accountId)
+    }
+
+    suspend fun toggleLike(
+        postId: String,
+        accountId: String
+    ) {
+        require(accountDao.getById(accountId) != null) {
+            "The selected account no longer exists."
+        }
+
+        val post = postDao.getById(postId)
+            ?: throw IllegalArgumentException("This post no longer exists.")
+
+        require(!post.isDeleted) {
+            "This post is no longer available."
+        }
+
+        interactionDao.toggleLike(
+            postId = postId,
+            accountId = accountId
+        )
+    }
+
+    // -----------------------------
+    // COMMENTS AND REPLIES
+    // -----------------------------
+
+    fun commentsForPost(
+        parentPostId: String
+    ): Flow<List<FeedComment>> {
+
+        return combine(
+            interactionDao.getChildPosts(parentPostId),
+            accountDao.getAll(),
+            characterDao.getAll()
+        ) { posts, accounts, characters ->
+
+            val accountsById = accounts.associateBy { it.id }
+            val charactersById = characters.associateBy { it.id }
+
+            posts.map { post ->
+                FeedComment(
+                    post = post,
+                    author = accountsById[post.authorAccountId],
+                    authorCharacter = post.authorCharacterId?.let(
+                        charactersById::get
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun createComment(
+        parentPostId: String,
+        accountId: String,
+        characterId: String?,
+        content: String
+    ) {
+        val cleanedContent = content.trim()
+
+        require(cleanedContent.isNotEmpty()) {
+            "A comment cannot be empty."
+        }
+
+        require(accountDao.getById(accountId) != null) {
+            "The selected account no longer exists."
+        }
+
+        if (characterId != null) {
+            require(characterDao.getById(characterId) != null) {
+                "The selected character no longer exists."
+            }
+        }
+
+        val parentPost = postDao.getById(parentPostId)
+            ?: throw IllegalArgumentException(
+                "The post or comment no longer exists."
+            )
+
+        require(!parentPost.isDeleted) {
+            "You cannot reply to an archived post or comment."
+        }
+
+        val newPostType = if (parentPost.parentPostId == null) {
+            "COMMENT"
+        } else {
+            "REPLY"
+        }
+
+        val comment = PostEntity(
+            authorAccountId = accountId,
+            authorCharacterId = characterId,
+            content = cleanedContent,
+            postType = newPostType,
+            parentPostId = parentPostId,
+            visibility = parentPost.visibility
+        )
+
+        interactionDao.insertCommentAndUpdateCount(comment)
     }
 }
