@@ -3,6 +3,7 @@ package com.socialsim.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -24,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.ui.screens.CharacterCreatorScreen
 import com.socialsim.app.ui.screens.CreateScreen
 import com.socialsim.app.ui.screens.ExploreScreen
 import com.socialsim.app.ui.screens.HomeScreen
@@ -67,6 +70,14 @@ private fun SocialSimApp() {
         mutableStateOf(SocialTab.HOME)
     }
 
+    var showCharacterCreator by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var editingCharacterId by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
 
@@ -81,10 +92,15 @@ private fun SocialSimApp() {
 
                         onClick = {
                             selectedTab = tab
+
+                            if (tab != SocialTab.MANAGE) {
+                                showCharacterCreator = false
+                                editingCharacterId = null
+                            }
                         },
 
                         icon = {
-                            androidx.compose.material3.Icon(
+                            Icon(
                                 imageVector = tab.icon,
                                 contentDescription = tab.title
                             )
@@ -101,7 +117,7 @@ private fun SocialSimApp() {
         }
     ) { innerPadding ->
 
-        androidx.compose.foundation.layout.Box(
+        Box(
             modifier = Modifier.padding(innerPadding)
         ) {
             when (selectedTab) {
@@ -116,7 +132,29 @@ private fun SocialSimApp() {
 
                 SocialTab.PROFILE -> ProfileScreen()
 
-                SocialTab.MANAGE -> ManageScreen()
+                SocialTab.MANAGE -> {
+
+                    if (showCharacterCreator) {
+
+                        CharacterCreatorScreen(
+                            characterId = editingCharacterId,
+                            onBack = {
+                                showCharacterCreator = false
+                                editingCharacterId = null
+                            }
+                        )
+
+                    } else {
+
+                        ManageScreen(
+                            onOpenCharacterCreator = { characterId ->
+
+                                editingCharacterId = characterId
+                                showCharacterCreator = true
+                            }
+                        )
+                    }
+                }
             }
         }
     }
