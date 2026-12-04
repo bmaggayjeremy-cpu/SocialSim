@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,7 +45,6 @@ fun RoleplaySceneScreen(
     repository: RoleplaySceneRepository,
     onBack: () -> Unit
 ) {
-
     val sessions by repository
         .observeSessions()
         .collectAsState(initial = emptyList())
@@ -78,7 +76,6 @@ fun RoleplaySceneScreen(
     }
 
     LaunchedEffect(selectedSessionId) {
-
         turns = emptyList()
 
         val sessionId = selectedSessionId
@@ -90,7 +87,6 @@ fun RoleplaySceneScreen(
     }
 
     LaunchedEffect(selectedSessionId) {
-
         val sessionId = selectedSessionId
             ?: return@LaunchedEffect
 
@@ -113,7 +109,6 @@ fun RoleplaySceneScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -142,7 +137,6 @@ fun RoleplaySceneScreen(
         HorizontalDivider()
 
         if (selectedSession == null) {
-
             Text(
                 text = "Accepted Invitations",
                 style = MaterialTheme.typography.titleLarge,
@@ -156,7 +150,6 @@ fun RoleplaySceneScreen(
             )
 
             if (sessions.isEmpty()) {
-
                 Card(
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -174,19 +167,15 @@ fun RoleplaySceneScreen(
                         )
                     }
                 }
-
             } else {
-
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-
                     items(
                         items = sessions,
                         key = { it.session.id }
                     ) { summary ->
-
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -201,12 +190,10 @@ fun RoleplaySceneScreen(
                                     MaterialTheme.colorScheme.surfaceVariant
                             )
                         ) {
-
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-
                                 Text(
                                     text = summary.characterName,
                                     style = MaterialTheme.typography.titleMedium,
@@ -233,9 +220,7 @@ fun RoleplaySceneScreen(
                     }
                 }
             }
-
         } else {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -243,7 +228,6 @@ fun RoleplaySceneScreen(
                 Column(
                     modifier = Modifier.weight(1f)
                 ) {
-
                     Text(
                         text = selectedSession.characterName,
                         style = MaterialTheme.typography.titleLarge,
@@ -276,7 +260,6 @@ fun RoleplaySceneScreen(
             HorizontalDivider()
 
             if (turns.isEmpty() && isBusy) {
-
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -285,25 +268,23 @@ fun RoleplaySceneScreen(
                 ) {
                     CircularProgressIndicator()
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(
+                        modifier = Modifier.height(12.dp)
+                    )
 
                     Text("Creating the opening scene...")
                 }
-
             } else {
-
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-
                     items(
                         items = turns,
                         key = { it.id }
                     ) { turn ->
-
                         RoleplayTurnCard(turn = turn)
                     }
 
@@ -323,7 +304,6 @@ fun RoleplaySceneScreen(
             }
 
             errorMessage?.let { message ->
-
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor =
@@ -357,14 +337,11 @@ fun RoleplaySceneScreen(
 
             Button(
                 onClick = {
-
                     val sessionId = selectedSession.session.id
                     val message = userInput.trim()
 
                     if (message.isNotEmpty() && !isBusy) {
-
                         scope.launch {
-
                             isBusy = true
                             errorMessage = null
 
@@ -375,12 +352,9 @@ fun RoleplaySceneScreen(
                                 )
 
                                 userInput = ""
-
                             } catch (exception: Exception) {
-
                                 errorMessage = exception.message
                                     ?: "Your roleplay message could not be processed."
-
                             } finally {
                                 isBusy = false
                             }
@@ -400,7 +374,6 @@ fun RoleplaySceneScreen(
 private fun RoleplayTurnCard(
     turn: RoleplaySceneTurn
 ) {
-
     val isUser = turn.speakerType == "USER"
 
     Card(
@@ -414,12 +387,10 @@ private fun RoleplayTurnCard(
             }
         )
     ) {
-
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-
             Text(
                 text = turn.speakerName,
                 style = MaterialTheme.typography.titleSmall,
@@ -427,7 +398,6 @@ private fun RoleplayTurnCard(
             )
 
             if (turn.actions.isNotBlank()) {
-
                 Text(
                     text = "Actions",
                     style = MaterialTheme.typography.labelMedium,
@@ -442,7 +412,6 @@ private fun RoleplayTurnCard(
             }
 
             if (turn.dialogue.isNotBlank()) {
-
                 Text(
                     text = "Dialogue",
                     style = MaterialTheme.typography.labelMedium,
