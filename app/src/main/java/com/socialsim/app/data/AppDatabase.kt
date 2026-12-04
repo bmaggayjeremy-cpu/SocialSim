@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.socialsim.app.data.dao.*
 import com.socialsim.app.data.entity.*
 
@@ -15,6 +17,7 @@ import com.socialsim.app.data.entity.*
         MemoryEntity::class,
         RelationshipEntity::class,
         PostEntity::class,
+        PostLikeEntity::class,
         PollEntity::class,
         PollOptionEntity::class,
         PollVoteEntity::class,
@@ -25,7 +28,7 @@ import com.socialsim.app.data.entity.*
         MediaReferenceEntity::class,
         ActivityLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,6 +44,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun relationshipDao(): RelationshipDao
 
     abstract fun postDao(): PostDao
+
+    abstract fun postInteractionDao(): PostInteractionDao
 
     abstract fun pollDao(): PollDao
 
@@ -64,6 +69,48 @@ abstract class AppDatabase : RoomDatabase() {
 
         const val DATABASE_NAME = "socialsim_database"
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS post_likes (
+                        id TEXT NOT NULL,
+                        postId TEXT NOT NULL,
+                        accountId TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY(id),
+                        FOREIGN KEY(postId)
+                            REFERENCES posts(id)
+                            ON UPDATE NO ACTION
+                            ON DELETE CASCADE,
+                        FOREIGN KEY(accountId)
+                            REFERENCES accounts(id)
+                            ON UPDATE NO ACTION
+                            ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS
+                    index_post_likes_postId_accountId
+                    ON post_likes(postId, accountId)
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS
+                    index_post_likes_accountId
+                    ON post_likes(accountId)
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -76,6 +123,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .build()
 
                 INSTANCE = instance
