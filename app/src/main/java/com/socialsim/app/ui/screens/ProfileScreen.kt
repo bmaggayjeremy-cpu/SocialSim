@@ -19,10 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -30,6 +28,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,7 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,12 +70,14 @@ private val ProfileBlue = Color(0xFF1D9BF0)
 private val ProfileDivider = Color(0xFF2F3336)
 private val ProfileBlack = Color(0xFF000000)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
     activeIdentityStore: ActiveIdentityStore,
     activeAccountsFlow: Flow<List<AccountEntity>>
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+
     val database = remember(context) {
         AppDatabase.getDatabase(context.applicationContext)
     }
@@ -289,7 +289,6 @@ fun ProfileScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .padding(top = 0.dp)
                             .size(92.dp)
                             .clip(CircleShape)
                             .background(ProfileBlack)
