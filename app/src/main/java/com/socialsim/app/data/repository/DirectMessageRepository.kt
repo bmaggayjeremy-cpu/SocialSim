@@ -9,6 +9,7 @@ import com.socialsim.app.data.entity.ConversationParticipantEntity
 import com.socialsim.app.data.entity.DirectMessageEntity
 import com.socialsim.app.data.model.EventInvitation
 import com.socialsim.app.data.model.EventInvitationCodec
+import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -387,12 +388,25 @@ class DirectMessageRepository(
 
         if (decisionEngine != null) {
             try {
-                decisionEngine.decideInvitation(
+                val decision = decisionEngine.decideInvitation(
                     invitationMessageId = invitationMessage.id,
                     recipientAccountId = recipient.id
                 )
+
+                /*
+                 * The decision engine returns only after its reply
+                 * and invitation status have been saved successfully.
+                 */
+                SocialNotificationManager.notifyInvitationReply(
+                    characterName = recipient.displayName,
+                    accepted = decision.accepted,
+                    reply = decision.reply,
+                    notificationKey = invitationMessage.id
+                )
+
             } catch (_: Exception) {
                 // Keep the invitation pending if a decision cannot be made.
+                // Notification errors must not affect the saved invitation.
             }
         }
     }
