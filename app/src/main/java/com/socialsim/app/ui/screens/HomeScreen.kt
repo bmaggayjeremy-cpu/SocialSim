@@ -75,8 +75,7 @@ fun HomeScreen(
     val activeAccountIdValue by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
 
-    val selectedAccountId = activeAccountIdValue.orEmpty()
-
+    val requestedAccountId = activeAccountIdValue.orEmpty()
     val context = LocalContext.current
 
     val database = remember(context) {
@@ -87,20 +86,77 @@ fun HomeScreen(
         .getAll()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val activeAccount = accounts.firstOrNull {
-        it.id == selectedAccountId &&
-            activeIdentityStore.isSelectableIdentity(it)
+    val characterLinks by database.characterAccountLinkDao()
+        .observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val characters by database.characterDao()
+        .getAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    /*
+     * Only accounts linked to active Major Characters are added
+     * to the selectable AI identity set. NPC and unlinked AI
+     * accounts are deliberately excluded.
+     */
+    val majorCharacterAccountIds = remember(
+        characterLinks,
+        characters
+    ) {
+        val charactersById = characters.associateBy { it.id }
+
+        characterLinks.mapNotNull { link ->
+            val character = charactersById[link.characterId]
+
+            if (
+                character != null &&
+                character.isActive &&
+                character.isMajorCharacter
+            ) {
+                link.accountId
+            } else {
+                null
+            }
+        }.toSet()
+    }
+
+    val activeAccount = accounts.firstOrNull { account ->
+        account.id == requestedAccountId &&
+            activeIdentityStore.isSelectableIdentity(
+                account = account,
+                majorCharacterAccountIds = majorCharacterAccountIds
+            )
+    }
+
+    /*
+     * An invalid, inactive, NPC, or unlinked AI selection is
+     * treated as no active identity by this screen.
+     */
+    val selectedAccountId = activeAccount?.id.orEmpty()
+
+    val activeCharacterId = remember(
+        selectedAccountId,
+        characterLinks,
+        characters
+    ) {
+        if (selectedAccountId.isBlank()) {
+            null
+        } else {
+            val charactersById = characters.associateBy { it.id }
+
+            characterLinks.firstOrNull { link ->
+                link.accountId == selectedAccountId &&
+                    charactersById[link.characterId]?.let { character ->
+                        character.isActive && character.isMajorCharacter
+                    } == true
+            }?.characterId
+        }
     }
 
     val notificationRepository = remember(database) {
         NotificationRepository(database)
     }
 
-    /*
-     * This repository observes notifications for the currently
-     * selected Main/Alt account. It is also used when marking
-     * notifications as read from the Home notification button.
-     */
     val unreadCountRepository = remember(database, context) {
         UnreadCountRepository(
             database = database,
@@ -159,9 +215,7 @@ fun HomeScreen(
         } else {
             followRepository.followingIds(selectedAccountId)
         }
-    }.collectAsStateWithLifecycle(
-        initialValue = emptySet()
-    )
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
 
     var selectedFeedTab by rememberSaveable {
         mutableStateOf(0)
@@ -210,9 +264,7 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
 
-                        Spacer(
-                            modifier = Modifier.height(5.dp)
-                        )
+                        Spacer(modifier = Modifier.height(5.dp))
 
                         Text(
                             text = "Your SocialSim world",
@@ -224,14 +276,11 @@ fun HomeScreen(
                     Box {
                         IconButton(
                             onClick = {
-                                /*
-                                 * Mark only this active account's
-                                 * notification stream as read.
-                                 */
-                                unreadCountRepository.markNotificationsRead(
-                                    selectedAccountId
-                                )
-
+                                if (selectedAccountId.isNotBlank()) {
+                                    unreadCountRepository.markNotificationsRead(
+                                        selectedAccountId
+                                    )
+                                }
                                 showNotifications = true
                             }
                         ) {
@@ -244,18 +293,16 @@ fun HomeScreen(
 
                         UnreadCountBadge(
                             count = unreadNotificationCount,
-                            modifier = Modifier.align(
-                                Alignment.TopEnd
-                            )
+                            modifier = Modifier.align(Alignment.TopEnd)
                         )
                     }
                 }
 
                 Text(
                     text = if (selectedAccountId.isBlank()) {
-                        "Select a Main or Alt identity in Profile before interacting."
+                        "Choose a MAIN, ALT, or Major Character identity to interact."
                     } else {
-                        "Interacting as your selected Main/Alt identity."
+                        "Interacting as @${activeAccount?.username.orEmpty()}."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
@@ -276,22 +323,14 @@ fun HomeScreen(
             ) {
                 Tab(
                     selected = selectedFeedTab == 0,
-                    onClick = {
-                        selectedFeedTab = 0
-                    },
-                    text = {
-                        Text("For you")
-                    }
+                    onClick = { selectedFeedTab = 0 },
+                    text = { Text("For you") }
                 )
 
                 Tab(
                     selected = selectedFeedTab == 1,
-                    onClick = {
-                        selectedFeedTab = 1
-                    },
-                    text = {
-                        Text("Following")
-                    }
+                    onClick = { selectedFeedTab = 1 },
+                    text = { Text("Following") }
                 )
             }
         }
@@ -312,7 +351,7 @@ fun HomeScreen(
                         description = if (selectedFeedTab == 0) {
                             "Public posts will appear here as soon as an account shares something."
                         } else if (selectedAccountId.isBlank()) {
-                            "Choose a Main or Alt identity to see its Following timeline."
+                            "Choose a MAIN, ALT, or Major Character identity to see its Following timeline."
                         } else {
                             "Follow accounts in Explore and their public posts will appear here."
                         }
@@ -322,14 +361,13 @@ fun HomeScreen(
         } else {
             items(
                 items = visibleFeedPosts,
-                key = {
-                    it.post.id
-                }
+                key = { it.post.id }
             ) { feedPost ->
                 FeedPostCard(
                     feedPost = feedPost,
                     postRepository = postRepository,
                     selectedAccountId = selectedAccountId,
+                    selectedCharacterId = activeCharacterId,
                     onOpenProfile = onOpenProfile
                 )
             }
@@ -342,6 +380,7 @@ private fun FeedPostCard(
     feedPost: FeedPost,
     postRepository: PostRepository,
     selectedAccountId: String,
+    selectedCharacterId: String?,
     onOpenProfile: (String) -> Unit
 ) {
     val post = feedPost.post
@@ -359,16 +398,11 @@ private fun FeedPostCard(
 
     val openAuthorProfile = {
         authorAccountId
-            ?.takeIf {
-                it.isNotBlank()
-            }
+            ?.takeIf { it.isNotBlank() }
             ?.let(onOpenProfile)
     }
 
-    val likedFlow = remember(
-        post.id,
-        selectedAccountId
-    ) {
+    val likedFlow = remember(post.id, selectedAccountId) {
         if (selectedAccountId.isBlank()) {
             flowOf(false)
         } else {
@@ -384,9 +418,7 @@ private fun FeedPostCard(
     )
 
     val mediaUriFlow = remember(post.mediaReferenceId) {
-        postRepository.mediaUriForPost(
-            post.mediaReferenceId
-        )
+        postRepository.mediaUriForPost(post.mediaReferenceId)
     }
 
     val mediaUri by mediaUriFlow.collectAsStateWithLifecycle(
@@ -431,9 +463,7 @@ private fun FeedPostCard(
             Box(
                 modifier = Modifier.clickable(
                     enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = {
-                        openAuthorProfile()
-                    }
+                    onClick = { openAuthorProfile() }
                 )
             ) {
                 SocialAvatar(
@@ -444,18 +474,14 @@ private fun FeedPostCard(
                 )
             }
 
-            Spacer(
-                modifier = Modifier.width(10.dp)
-            )
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clickable(
                         enabled = !authorAccountId.isNullOrBlank(),
-                        onClick = {
-                            openAuthorProfile()
-                        }
+                        onClick = { openAuthorProfile() }
                     ),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -483,9 +509,7 @@ private fun FeedPostCard(
 
         if (!mediaUri.isNullOrBlank()) {
             if (isVideo) {
-                VideoPostPlayer(
-                    videoPath = mediaUri!!
-                )
+                VideoPostPlayer(videoPath = mediaUri!!)
             } else if (mediaBitmap != null) {
                 Image(
                     bitmap = mediaBitmap.asImageBitmap(),
@@ -533,7 +557,6 @@ private fun FeedPostCard(
                                 postId = post.id,
                                 accountId = selectedAccountId
                             )
-
                             statusMessage = null
                         } catch (exception: Exception) {
                             statusMessage = exception.message
@@ -552,9 +575,7 @@ private fun FeedPostCard(
             }
 
             TextButton(
-                onClick = {
-                    showComments = !showComments
-                }
+                onClick = { showComments = !showComments }
             ) {
                 Text(
                     if (showComments) {
@@ -579,6 +600,7 @@ private fun FeedPostCard(
                 parentPostId = post.id,
                 postRepository = postRepository,
                 selectedAccountId = selectedAccountId,
+                selectedCharacterId = selectedCharacterId,
                 onOpenProfile = onOpenProfile
             )
         }
@@ -594,8 +616,6 @@ private fun FeedPostCard(
 private fun VideoPostPlayer(
     videoPath: String
 ) {
-    val context = LocalContext.current
-
     AndroidView(
         modifier = Modifier
             .fillMaxWidth()
@@ -603,10 +623,9 @@ private fun VideoPostPlayer(
             .clip(RoundedCornerShape(14.dp)),
         factory = { viewContext ->
             val videoView = VideoView(viewContext)
-
             val mediaController = MediaController(viewContext)
-            mediaController.setAnchorView(videoView)
 
+            mediaController.setAnchorView(videoView)
             videoView.setMediaController(mediaController)
             videoView.setVideoPath(videoPath)
             videoView.tag = videoPath
@@ -648,13 +667,12 @@ private fun CommentSection(
     parentPostId: String,
     postRepository: PostRepository,
     selectedAccountId: String,
+    selectedCharacterId: String?,
     onOpenProfile: (String) -> Unit
 ) {
     val comments by postRepository
         .commentsForPost(parentPostId)
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -700,7 +718,6 @@ private fun CommentSection(
                 postRepository = postRepository,
                 onReply = {
                     replyTargetId = comment.post.id
-
                     replyTargetLabel =
                         comment.authorCharacter?.displayName
                             ?: comment.author?.displayName
@@ -711,18 +728,14 @@ private fun CommentSection(
         }
 
         if (replyTargetId != parentPostId) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Replying to $replyTargetLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                Spacer(
-                    modifier = Modifier.width(8.dp)
-                )
+                Spacer(modifier = Modifier.width(8.dp))
 
                 TextButton(
                     onClick = {
@@ -767,7 +780,7 @@ private fun CommentSection(
                         postRepository.createComment(
                             parentPostId = targetId,
                             accountId = selectedAccountId,
-                            characterId = null,
+                            characterId = selectedCharacterId,
                             content = textToSend
                         )
 
@@ -811,9 +824,7 @@ private fun CommentRow(
 ) {
     val replies by postRepository
         .commentsForPost(comment.post.id)
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val displayName = comment.authorCharacter?.displayName
         ?: comment.author?.displayName
@@ -827,9 +838,7 @@ private fun CommentRow(
 
     val openAuthorProfile = {
         authorAccountId
-            ?.takeIf {
-                it.isNotBlank()
-            }
+            ?.takeIf { it.isNotBlank() }
             ?.let(onOpenProfile)
     }
 
@@ -839,15 +848,11 @@ private fun CommentRow(
             .padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier.clickable(
                     enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = {
-                        openAuthorProfile()
-                    }
+                    onClick = { openAuthorProfile() }
                 )
             ) {
                 SocialAvatar(
@@ -858,16 +863,12 @@ private fun CommentRow(
                 )
             }
 
-            Spacer(
-                modifier = Modifier.width(8.dp)
-            )
+            Spacer(modifier = Modifier.width(8.dp))
 
             Column(
                 modifier = Modifier.clickable(
                     enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = {
-                        openAuthorProfile()
-                    }
+                    onClick = { openAuthorProfile() }
                 ),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
@@ -890,9 +891,7 @@ private fun CommentRow(
             color = MaterialTheme.colorScheme.onSurface
         )
 
-        TextButton(
-            onClick = onReply
-        ) {
+        TextButton(onClick = onReply) {
             Text("Reply")
         }
 
@@ -920,9 +919,7 @@ private fun CommentRow(
                         enabled = !replyAccountId.isNullOrBlank()
                     ) {
                         replyAccountId
-                            ?.takeIf {
-                                it.isNotBlank()
-                            }
+                            ?.takeIf { it.isNotBlank() }
                             ?.let(onOpenProfile)
                     },
                     style = MaterialTheme.typography.labelSmall,
