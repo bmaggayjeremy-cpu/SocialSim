@@ -11,27 +11,62 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 
 /**
  * Executes bounded autonomous AI actions.
  *
  * Includes:
- * - Personalized social actions.
+ * - Personalized autonomous social actions.
+ * - Autonomous direct-message text replies.
  * - Direct-message emoji reactions.
  * - Media-aware comments using photo/video metadata and captions.
  *
- * The catch-up checkpoint advances only after scheduled actions
- * complete successfully.
+ * Scheduled cycles use the catch-up simulator and advance its
+ * checkpoint only after a successful cycle.
+ *
+ * Manual cycles use the configured action limit, do not simulate
+ * missed time, and never advance the scheduled catch-up checkpoint.
+ *
+ * All cycles share one process-wide mutex so manual and scheduled
+ * work cannot run simultaneously.
  */
 class AutonomyWorker(
     appContext: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
 
+    companion object {
+
+        /**
+         * Set this input to true when requesting an immediate
+         * user-triggered autonomy cycle.
+         */
+        const val INPUT_MANUAL_CYCLE = "manual_cycle"
+
+        /**
+         * Serializes all autonomy workers in this app process.
+         *
+         * This prevents a manual cycle and a scheduled cycle from
+         * competing for the same characters or model runtime.
+         */
+        private val cycleMutex = Mutex()
+    }
+
     override suspend fun doWork(): Result {
+        return cycleMutex.withLock {
+            runCycle()
+        }
+    }
+
+    private suspend fun runCycle(): Result {
 
         val context = applicationContext
+
+        val manualCycle =
+            inputData.getBoolean(INPUT_MANUAL_CYCLE, false)
 
         val settingsStore =
             AutonomySettingsStore(context)
@@ -57,8 +92,10 @@ class AutonomyWorker(
                 return Result.success(
                     workDataOf(
                         "autonomy_enabled" to false,
+                        "manual_cycle" to manualCycle,
                         "actions_attempted" to 0,
                         "actions_succeeded" to 0,
+                        "dm_replies_saved" to 0,
                         "dm_reactions_saved" to 0,
                         "media_reactions_saved" to 0,
                         "checkpoint_advanced" to false
@@ -97,37 +134,63 @@ class AutonomyWorker(
             }
 
             // -------------------------------------------------
-            // 3. CREATE BOUNDED CATCH-UP PLAN
+            // 3. CREATE SCHEDULED CATCH-UP PLAN OR MANUAL BUDGET
             // -------------------------------------------------
 
+            /*
+             * A manual cycle runs immediately using the user's
+             * configured maximum action count. It does not use
+             * elapsed-time simulation or modify the catch-up
+             * checkpoint.
+             */
             val catchUpPlan =
-                catchUpSimulator.createPlan(
-                    settings = settings,
-                    eligibleCharacterCount =
-                        eligibleCharacterIds.size
-                )
+                if (manualCycle) {
+                    null
+                } else {
+                    catchUpSimulator.createPlan(
+                        settings = settings,
+                        eligibleCharacterCount =
+                            eligibleCharacterIds.size
+                    )
+                }
+
+            val actionBudget =
+                if (manualCycle) {
+                    settings.maxActionsPerCycle.coerceAtLeast(0)
+                } else {
+                    catchUpPlan?.actionBudget ?: 0
+                }
+
+            val shouldRun =
+                if (manualCycle) {
+                    actionBudget > 0
+                } else {
+                    catchUpPlan?.shouldSimulate == true &&
+                        actionBudget > 0
+                }
 
             if (
-                !catchUpPlan.shouldSimulate ||
-                catchUpPlan.actionBudget <= 0 ||
+                !shouldRun ||
                 eligibleCharacterIds.isEmpty()
             ) {
                 return Result.success(
                     workDataOf(
                         "autonomy_enabled" to true,
+                        "manual_cycle" to manualCycle,
                         "eligible_character_count" to
-                            catchUpPlan.eligibleCharacterCount,
-                        "catch_up_simulated" to false,
+                            eligibleCharacterIds.size,
+                        "catch_up_simulated" to
+                            (catchUpPlan?.shouldSimulate ?: false),
                         "catch_up_elapsed_ms" to
-                            catchUpPlan.elapsedMillis,
+                            (catchUpPlan?.elapsedMillis ?: 0L),
                         "catch_up_simulated_ms" to
-                            catchUpPlan.simulatedMillis,
+                            (catchUpPlan?.simulatedMillis ?: 0L),
                         "catch_up_skipped_ms" to
-                            catchUpPlan.skippedMillis,
-                        "catch_up_action_budget" to
-                            catchUpPlan.actionBudget,
+                            (catchUpPlan?.skippedMillis ?: 0L),
+                        "catch_up_action_budget" to actionBudget,
                         "actions_attempted" to 0,
                         "actions_succeeded" to 0,
+                        "dm_replies_saved" to 0,
                         "dm_reactions_saved" to 0,
                         "media_reactions_saved" to 0,
                         "checkpoint_advanced" to false
@@ -154,6 +217,12 @@ class AutonomyWorker(
                     modelSwapper = modelSwapper
                 )
 
+            val dmReplyEngine =
+                DirectMessageAIReplyEngine(
+                    database = database,
+                    modelSwapper = modelSwapper
+                )
+
             val dmReactionEngine =
                 DirectMessageAIReactionEngine(
                     database = database,
@@ -172,11 +241,9 @@ class AutonomyWorker(
 
             var actionsAttempted = 0
             var actionsSucceeded = 0
+            var dmRepliesSaved = 0
             var dmReactionsSaved = 0
             var mediaReactionsSaved = 0
-
-            val actionBudget =
-                catchUpPlan.actionBudget
 
             for (index in 0 until actionBudget) {
 
@@ -191,8 +258,10 @@ class AutonomyWorker(
                     return Result.success(
                         workDataOf(
                             "autonomy_enabled" to false,
+                            "manual_cycle" to manualCycle,
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
+                            "dm_replies_saved" to dmRepliesSaved,
                             "dm_reactions_saved" to dmReactionsSaved,
                             "media_reactions_saved" to mediaReactionsSaved,
                             "checkpoint_advanced" to false
@@ -200,8 +269,10 @@ class AutonomyWorker(
                     )
                 }
 
-                // Round-robin distribution prevents one character
-                // from monopolizing the entire action budget.
+                /*
+                 * Round-robin distribution prevents one character
+                 * from monopolizing the entire action budget.
+                 */
                 val characterId =
                     eligibleCharacterIds[
                         index % eligibleCharacterIds.size
@@ -225,7 +296,7 @@ class AutonomyWorker(
                     continue
                 }
 
-                // Recheck global pause before model generation.
+                // Recheck global pause immediately before generation.
                 settings =
                     settingsStore.settings.first()
 
@@ -236,8 +307,10 @@ class AutonomyWorker(
                     return Result.success(
                         workDataOf(
                             "autonomy_enabled" to false,
+                            "manual_cycle" to manualCycle,
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
+                            "dm_replies_saved" to dmRepliesSaved,
                             "dm_reactions_saved" to dmReactionsSaved,
                             "media_reactions_saved" to mediaReactionsSaved,
                             "checkpoint_advanced" to false
@@ -262,7 +335,7 @@ class AutonomyWorker(
                 }
 
                 // -------------------------------------------------
-                // 5B. RECHECK GLOBAL AUTONOMY
+                // 5B. RECHECK GLOBAL AND CHARACTER AUTONOMY
                 // -------------------------------------------------
 
                 settings =
@@ -275,8 +348,10 @@ class AutonomyWorker(
                     return Result.success(
                         workDataOf(
                             "autonomy_enabled" to false,
+                            "manual_cycle" to manualCycle,
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
+                            "dm_replies_saved" to dmRepliesSaved,
                             "dm_reactions_saved" to dmReactionsSaved,
                             "media_reactions_saved" to mediaReactionsSaved,
                             "checkpoint_advanced" to false
@@ -284,124 +359,188 @@ class AutonomyWorker(
                     )
                 }
 
-                // -------------------------------------------------
-                // 5C. CHECK CHARACTER ELIGIBILITY
-                // -------------------------------------------------
-
-                val latestCharacter =
+                var latestCharacter =
                     database.characterDao()
                         .getById(characterId)
 
-                if (
+                var characterAutonomyEnabled =
                     latestCharacter != null &&
-                    latestCharacter.isActive &&
-                    !latestCharacter.isPaused
-                ) {
-
-                    val reactionAutonomyEnabled =
+                        latestCharacter.isActive &&
+                        !latestCharacter.isPaused &&
                         settingsStore
                             .characterAutonomyEnabled(characterId)
                             .first()
 
-                    if (reactionAutonomyEnabled) {
+                // -------------------------------------------------
+                // 5C. AUTONOMOUS DIRECT-MESSAGE TEXT REPLY
+                // -------------------------------------------------
 
-                        // -----------------------------------------
-                        // 5D. DIRECT-MESSAGE EMOJI REACTION
-                        // -----------------------------------------
+                if (characterAutonomyEnabled) {
 
-                        try {
+                    try {
 
-                            val reactionSaved =
-                                dmReactionEngine
-                                    .reactToLatestIncomingMessage(
-                                        characterId
-                                    )
+                        val replySaved =
+                            dmReplyEngine.replyToLatestIncomingMessage(
+                                characterId
+                            )
 
-                            if (reactionSaved) {
-                                dmReactionsSaved++
-                            }
-
-                        } catch (
-                            exception: CancellationException
-                        ) {
-                            throw exception
-
-                        } catch (_: Exception) {
-                            // A DM reaction failure does not invalidate
-                            // the character's completed social action.
+                        if (replySaved) {
+                            dmRepliesSaved++
                         }
 
-                        // -----------------------------------------
-                        // 5E. MEDIA-AWARE POST REACTION
-                        // -----------------------------------------
+                    } catch (exception: CancellationException) {
+                        throw exception
 
+                    } catch (_: Exception) {
                         /*
-                         * Recheck global and individual autonomy after
-                         * the DM reaction model call. The user may have
-                         * paused the simulation during generation.
+                         * A DM reply failure does not invalidate
+                         * the character's normal social action.
+                         * A later cycle can try again.
                          */
-
-                        val mediaSettings =
-                            settingsStore.settings.first()
-
-                        val mediaCharacter =
-                            database.characterDao()
-                                .getById(characterId)
-
-                        if (
-                            mediaSettings.isEnabled &&
-                            mediaCharacter != null &&
-                            mediaCharacter.isActive &&
-                            !mediaCharacter.isPaused
-                        ) {
-
-                            val mediaAutonomyEnabled =
-                                settingsStore
-                                    .characterAutonomyEnabled(characterId)
-                                    .first()
-
-                            if (mediaAutonomyEnabled) {
-
-                                try {
-
-                                    val mediaReactionSaved =
-                                        mediaReactionEngine
-                                            .reactToRelevantMediaPost(
-                                                characterId
-                                            )
-
-                                    if (mediaReactionSaved) {
-                                        mediaReactionsSaved++
-                                    }
-
-                                } catch (
-                                    exception: CancellationException
-                                ) {
-                                    throw exception
-
-                                } catch (_: Exception) {
-                                    /*
-                                     * A media reaction failure does
-                                     * not invalidate an otherwise
-                                     * successful autonomy action.
-                                     * A later cycle can try again.
-                                     */
-                                }
-                            }
-                        }
                     }
                 }
 
                 // -------------------------------------------------
-                // 5F. NOTIFY ABOUT NORMAL AUTONOMOUS ACTIVITY
+                // 5D. RECHECK BEFORE DIRECT-MESSAGE REACTION
+                // -------------------------------------------------
+
+                settings =
+                    settingsStore.settings.first()
+
+                if (!settings.isEnabled) {
+
+                    catchUpSimulator.resetCheckpoint()
+
+                    return Result.success(
+                        workDataOf(
+                            "autonomy_enabled" to false,
+                            "manual_cycle" to manualCycle,
+                            "actions_attempted" to actionsAttempted,
+                            "actions_succeeded" to actionsSucceeded,
+                            "dm_replies_saved" to dmRepliesSaved,
+                            "dm_reactions_saved" to dmReactionsSaved,
+                            "media_reactions_saved" to mediaReactionsSaved,
+                            "checkpoint_advanced" to false
+                        )
+                    )
+                }
+
+                latestCharacter =
+                    database.characterDao()
+                        .getById(characterId)
+
+                characterAutonomyEnabled =
+                    latestCharacter != null &&
+                        latestCharacter.isActive &&
+                        !latestCharacter.isPaused &&
+                        settingsStore
+                            .characterAutonomyEnabled(characterId)
+                            .first()
+
+                // -------------------------------------------------
+                // 5E. DIRECT-MESSAGE EMOJI REACTION
+                // -------------------------------------------------
+
+                if (characterAutonomyEnabled) {
+
+                    try {
+
+                        val reactionSaved =
+                            dmReactionEngine.reactToLatestIncomingMessage(
+                                characterId
+                            )
+
+                        if (reactionSaved) {
+                            dmReactionsSaved++
+                        }
+
+                    } catch (exception: CancellationException) {
+                        throw exception
+
+                    } catch (_: Exception) {
+                        /*
+                         * A DM reaction failure does not invalidate
+                         * the character's completed social action.
+                         */
+                    }
+                }
+
+                // -------------------------------------------------
+                // 5F. RECHECK BEFORE MEDIA-AWARE POST REACTION
+                // -------------------------------------------------
+
+                val mediaSettings =
+                    settingsStore.settings.first()
+
+                if (!mediaSettings.isEnabled) {
+
+                    catchUpSimulator.resetCheckpoint()
+
+                    return Result.success(
+                        workDataOf(
+                            "autonomy_enabled" to false,
+                            "manual_cycle" to manualCycle,
+                            "actions_attempted" to actionsAttempted,
+                            "actions_succeeded" to actionsSucceeded,
+                            "dm_replies_saved" to dmRepliesSaved,
+                            "dm_reactions_saved" to dmReactionsSaved,
+                            "media_reactions_saved" to mediaReactionsSaved,
+                            "checkpoint_advanced" to false
+                        )
+                    )
+                }
+
+                val mediaCharacter =
+                    database.characterDao()
+                        .getById(characterId)
+
+                val mediaAutonomyEnabled =
+                    mediaCharacter != null &&
+                        mediaCharacter.isActive &&
+                        !mediaCharacter.isPaused &&
+                        settingsStore
+                            .characterAutonomyEnabled(characterId)
+                            .first()
+
+                // -------------------------------------------------
+                // 5G. MEDIA-AWARE POST REACTION
+                // -------------------------------------------------
+
+                if (mediaAutonomyEnabled) {
+
+                    try {
+
+                        val mediaReactionSaved =
+                            mediaReactionEngine.reactToRelevantMediaPost(
+                                characterId
+                            )
+
+                        if (mediaReactionSaved) {
+                            mediaReactionsSaved++
+                        }
+
+                    } catch (exception: CancellationException) {
+                        throw exception
+
+                    } catch (_: Exception) {
+                        /*
+                         * A media reaction failure does not invalidate
+                         * an otherwise successful autonomy action.
+                         * A later cycle can try again.
+                         */
+                    }
+                }
+
+                // -------------------------------------------------
+                // 5H. NOTIFY ABOUT NORMAL AUTONOMOUS ACTIVITY
                 // -------------------------------------------------
 
                 if (
                     actionResult.performed &&
                     (
                         actionResult.actionType == "POST" ||
-                        actionResult.actionType == "COMMENT"
-                    )
+                            actionResult.actionType == "COMMENT"
+                        )
                 ) {
                     SocialNotificationManager.notifyCharacterActivity(
                         characterName = character.displayName,
@@ -427,8 +566,10 @@ class AutonomyWorker(
                 return Result.success(
                     workDataOf(
                         "autonomy_enabled" to false,
+                        "manual_cycle" to manualCycle,
                         "actions_attempted" to actionsAttempted,
                         "actions_succeeded" to actionsSucceeded,
+                        "dm_replies_saved" to dmRepliesSaved,
                         "dm_reactions_saved" to dmReactionsSaved,
                         "media_reactions_saved" to mediaReactionsSaved,
                         "checkpoint_advanced" to false
@@ -437,52 +578,62 @@ class AutonomyWorker(
             }
 
             // -------------------------------------------------
-            // 7. COMMIT THE CATCH-UP CHECKPOINT
+            // 7. COMMIT SCHEDULED CATCH-UP CHECKPOINT
             // -------------------------------------------------
 
-            if (actionsAttempted > 0) {
+            /*
+             * Manual cycles intentionally do not call completeCycle().
+             * Only a successful scheduled cycle may advance the
+             * scheduled catch-up checkpoint.
+             */
+            if (!manualCycle && actionsAttempted > 0) {
                 catchUpSimulator.completeCycle()
             }
 
             return Result.success(
                 workDataOf(
                     "autonomy_enabled" to true,
+                    "manual_cycle" to manualCycle,
                     "eligible_character_count" to
                         eligibleCharacterIds.size,
                     "catch_up_simulated" to
-                        catchUpPlan.shouldSimulate,
+                        (catchUpPlan?.shouldSimulate ?: false),
                     "catch_up_elapsed_ms" to
-                        catchUpPlan.elapsedMillis,
+                        (catchUpPlan?.elapsedMillis ?: 0L),
                     "catch_up_simulated_ms" to
-                        catchUpPlan.simulatedMillis,
+                        (catchUpPlan?.simulatedMillis ?: 0L),
                     "catch_up_skipped_ms" to
-                        catchUpPlan.skippedMillis,
-                    "catch_up_action_budget" to
-                        catchUpPlan.actionBudget,
+                        (catchUpPlan?.skippedMillis ?: 0L),
+                    "catch_up_action_budget" to actionBudget,
                     "actions_attempted" to actionsAttempted,
                     "actions_succeeded" to actionsSucceeded,
+                    "dm_replies_saved" to dmRepliesSaved,
                     "dm_reactions_saved" to dmReactionsSaved,
                     "media_reactions_saved" to mediaReactionsSaved,
                     "checkpoint_advanced" to
-                        (actionsAttempted > 0)
+                        (!manualCycle && actionsAttempted > 0)
                 )
             )
 
         } catch (exception: CancellationException) {
 
             // WorkManager cancellation must remain cancellation.
-            // Do not advance the checkpoint.
+            // Do not advance the scheduled checkpoint.
             throw exception
 
         } catch (_: Exception) {
 
-            // A failed normal action leaves the previous checkpoint
-            // intact so WorkManager can retry the cycle.
+            // A failed normal action leaves the previous scheduled
+            // checkpoint intact so WorkManager can retry the cycle.
             return Result.retry()
 
         } finally {
 
-            // Release the active model when this worker finishes.
+            /*
+             * Release the active model when this worker finishes.
+             * LlamaModelSwapper's shared process-wide lock protects
+             * model unloading from overlapping generation requests.
+             */
             try {
                 modelSwapper?.shutdown()
             } catch (_: Exception) {
@@ -491,4 +642,3 @@ class AutonomyWorker(
         }
     }
 }
- 
