@@ -51,7 +51,19 @@ fun MessagesScreen(
     onRecipientHandled: () -> Unit = {},
     onOpenProfile: (String) -> Unit = {}
 ) {
-    var selectedSection by remember { mutableStateOf("DIRECT") }
+    var selectedSection by remember {
+        mutableStateOf("DIRECT")
+    }
+
+    /*
+     * A profile's Message button must always open the Direct section,
+     * even if the user previously had the Groups section selected.
+     */
+    LaunchedEffect(initialRecipientAccountId) {
+        if (!initialRecipientAccountId.isNullOrBlank()) {
+            selectedSection = "DIRECT"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -66,14 +78,18 @@ fun MessagesScreen(
         ) {
             if (selectedSection == "DIRECT") {
                 Button(
-                    onClick = { selectedSection = "DIRECT" },
+                    onClick = {
+                        selectedSection = "DIRECT"
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Direct")
                 }
             } else {
                 OutlinedButton(
-                    onClick = { selectedSection = "DIRECT" },
+                    onClick = {
+                        selectedSection = "DIRECT"
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Direct")
@@ -82,14 +98,18 @@ fun MessagesScreen(
 
             if (selectedSection == "GROUPS") {
                 Button(
-                    onClick = { selectedSection = "GROUPS" },
+                    onClick = {
+                        selectedSection = "GROUPS"
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Groups")
                 }
             } else {
                 OutlinedButton(
-                    onClick = { selectedSection = "GROUPS" },
+                    onClick = {
+                        selectedSection = "GROUPS"
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Groups")
@@ -221,10 +241,28 @@ private fun DirectMessagesContent(
     )
 
     /*
-     * A profile's Message button supplies a recipient account ID.
-     * The conversation is opened using the currently active Main/Alt
-     * identity. The repository validates that identity before creating
-     * or opening the conversation.
+     * Clear the previous identity's selected conversation when
+     * the active account changes.
+     *
+     * This effect is deliberately declared before the recipient
+     * effect below, so a requested new conversation is not cleared
+     * immediately after it is opened.
+     */
+    LaunchedEffect(activeAccountId) {
+        selectedConversationId = null
+        selectedRecipientId = ""
+        recipientMenuExpanded = false
+        messageText = ""
+        invitationActivity = ""
+        invitationLocation = ""
+        showInvitationForm = false
+        statusMessage = ""
+    }
+
+    /*
+     * A profile's Message button supplies the recipient account ID.
+     * Open the conversation as the currently active Main/Alt account.
+     * The repository validates the sender and participant membership.
      */
     LaunchedEffect(
         initialRecipientAccountId,
@@ -241,8 +279,6 @@ private fun DirectMessagesContent(
         }
 
         try {
-            selectedSection = "DIRECT"
-
             selectedConversationId =
                 repository.openOrCreateDirectConversation(
                     senderAccountId = senderId,
@@ -262,21 +298,6 @@ private fun DirectMessagesContent(
         } finally {
             onRecipientHandled()
         }
-    }
-
-    /*
-     * Switching identities clears the previous identity's selected
-     * conversation and any unsent message or invitation.
-     */
-    LaunchedEffect(activeAccountId) {
-        selectedConversationId = null
-        selectedRecipientId = ""
-        recipientMenuExpanded = false
-        messageText = ""
-        invitationActivity = ""
-        invitationLocation = ""
-        showInvitationForm = false
-        statusMessage = ""
     }
 
     Column(
