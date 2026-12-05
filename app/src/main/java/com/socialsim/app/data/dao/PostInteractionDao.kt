@@ -1,3 +1,4 @@
+
 package com.socialsim.app.data.dao
 
 import androidx.room.Dao
@@ -79,6 +80,22 @@ interface PostInteractionDao {
     )
     suspend fun decrementLikeCount(postId: String)
 
+    @Query(
+        """
+        SELECT posts.*
+        FROM posts
+        INNER JOIN post_likes
+            ON post_likes.postId = posts.id
+        WHERE post_likes.accountId = :accountId
+        AND posts.isDeleted = 0
+        AND posts.parentPostId IS NULL
+        ORDER BY post_likes.createdAt DESC
+        """
+    )
+    fun getLikedPostsForAccount(
+        accountId: String
+    ): Flow<List<PostEntity>>
+
     @Transaction
     suspend fun toggleLike(
         postId: String,
@@ -104,6 +121,66 @@ interface PostInteractionDao {
             )
             incrementLikeCount(postId)
         }
+    }
+
+    // -----------------------------
+    // REPOSTS
+    // -----------------------------
+
+    @Query(
+        """
+        SELECT * FROM posts
+        WHERE authorAccountId = :accountId
+        AND quotedPostId = :originalPostId
+        AND postType = 'REPOST'
+        AND isDeleted = 0
+        LIMIT 1
+        """
+    )
+    suspend fun getRepost(
+        originalPostId: String,
+        accountId: String
+    ): PostEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertRepost(repost: PostEntity)
+
+    @Query(
+        """
+        UPDATE posts
+        SET repostCount = repostCount + 1,
+            updatedAt = :updatedAt
+        WHERE id = :originalPostId
+        AND isDeleted = 0
+        """
+    )
+    suspend fun incrementRepostCount(
+        originalPostId: String,
+        updatedAt: Long
+    )
+
+    @Transaction
+    suspend fun insertRepostAndUpdateCount(
+        repost: PostEntity,
+        originalPostId: String
+    ): Boolean {
+        val existing = getRepost(
+            originalPostId = originalPostId,
+            accountId = repost.authorAccountId
+        )
+
+        if (existing != null) {
+            return false
+        }
+
+        insertRepost(repost)
+
+        incrementRepostCount(
+            originalPostId = originalPostId,
+            updatedAt = System.currentTimeMillis()
+        )
+
+        return true
     }
 
     // -----------------------------
@@ -147,7 +224,9 @@ interface PostInteractionDao {
 
         incrementReplyCount(
             parentPostId = comment.parentPostId
-                ?: throw IllegalArgumentException("A comment needs a parent post."),
+                ?: throw IllegalArgumentException(
+                    "A comment needs a parent post."
+                ),
             updatedAt = System.currentTimeMillis()
         )
     }
