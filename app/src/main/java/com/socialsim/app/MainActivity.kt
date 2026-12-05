@@ -1,3 +1,4 @@
+
 package com.socialsim.app
 
 import android.Manifest
@@ -59,6 +60,7 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.AccountOnboardingRepository
 import com.socialsim.app.data.repository.AccountUnreadCount
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.GroupChatRepository
@@ -170,6 +172,15 @@ private fun SocialSimApp(
             context = appContext,
             accountDao = database.accountDao()
         )
+    }
+
+    /*
+     * One shared presence store is used by roleplay and the
+     * presence-aware UI screens. It stores presence in DataStore,
+     * not in Room.
+     */
+    val characterPresenceStore = remember(appContext) {
+        CharacterPresenceStore(appContext)
     }
 
     val onboardingRepository = remember(database) {
@@ -311,15 +322,22 @@ private fun SocialSimApp(
         )
     }
 
+    /*
+     * The shared CharacterPresenceStore is injected here.
+     * RoleplaySceneRepository can now mark the linked AI character
+     * Away when a scene starts and when another user turn is sent.
+     */
     val roleplaySceneRepository = remember(
         database,
         characterPromptBuilder,
-        llamaModelSwapper
+        llamaModelSwapper,
+        characterPresenceStore
     ) {
         RoleplaySceneRepository(
             database = database,
             promptBuilder = characterPromptBuilder,
-            modelSwapper = llamaModelSwapper
+            modelSwapper = llamaModelSwapper,
+            presenceStore = characterPresenceStore
         )
     }
 
