@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ui.screens
 
 import android.content.Context
@@ -6,25 +5,21 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,14 +38,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
-import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.PostMediaRepository
 import com.socialsim.app.data.repository.PostRepository
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
+import java.util.Locale
 
 @Composable
 fun CreateScreen(
@@ -71,45 +64,126 @@ fun CreateScreen(
         )
     }
 
-    val allAccounts by postRepository.activeAccounts
+    val activeAccounts by postRepository.activeAccounts
         .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val accounts = activeIdentityStore.selectableAccounts(allAccounts)
 
     val activeAccountIdValue by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
 
-    val selectedAccountId = activeAccountIdValue.orEmpty()
+    val requestedAccountId = activeAccountIdValue.orEmpty()
+
+    val characterLinks by database.characterAccountLinkDao()
+        .observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val characters by postRepository.characters
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var selectedCharacterId by remember {
-        mutableStateOf("")
+    val majorCharacterAccountIds = remember(
+        characterLinks,
+        characters
+    ) {
+        val charactersById = characters.associateBy { it.id }
+
+        characterLinks.mapNotNull { link ->
+            val character = charactersById[link.characterId]
+
+            if (
+                character != null &&
+                character.isActive &&
+                character.isMajorCharacter
+            ) {
+                link.accountId
+            } else {
+                null
+            }
+        }.toSet()
     }
+
+    val selectedAccount = remember(
+        activeAccounts,
+        requestedAccountId,
+        majorCharacterAccountIds
+    ) {
+        activeAccounts.firstOrNull { account ->
+            account.id == requestedAccountId &&
+                activeIdentityStore.isSelectableIdentity(
+                    account = account,
+                    majorCharacterAccountIds = majorCharacterAccountIds
+                )
+        }
+    }
+
+    val selectedCharacter = remember(
+        selectedAccount,
+        characterLinks,
+        characters
+    ) {
+        val account = selectedAccount ?: return@remember null
+
+        if (!account.accountType.equals("AI", ignoreCase = true)) {
+            return@remember null
+        }
+
+        val linkedCharacterId = characterLinks.firstOrNull {
+            it.accountId == account.id
+        }?.characterId ?: return@remember null
+
+        characters.firstOrNull { character ->
+            character.id == linkedCharacterId &&
+                character.isActive &&
+                character.isMajorCharacter
+        }
+    }
+
+    /*
+     * A selected AI identity is valid only when its linked
+     * active Major Character is available as well.
+     *
+     * MAIN and ALT accounts do not need a character link.
+     */
+    val identityIsValid = when {
+        selectedAccount == null -> false
+
+        selectedAccount.accountType.equals(
+            "AI",
+            ignoreCase = true
+        ) -> selectedCharacter != null
+
+        else -> selectedAccount.accountType.equals(
+            "MAIN",
+            ignoreCase = true
+        ) || selectedAccount.accountType.equals(
+            "ALT",
+            ignoreCase = true
+        )
+    }
+
+    val selectedAccountId = if (identityIsValid) {
+        selectedAccount?.id.orEmpty()
+    } else {
+        ""
+    }
+
+    val selectedCharacterId = if (
+        identityIsValid &&
+        selectedAccount?.accountType.equals("AI", ignoreCase = true)
+    ) {
+        selectedCharacter?.id
+    } else {
+        null
+    }
+
+    val identityDisplayName = selectedCharacter?.displayName
+        ?: selectedAccount?.displayName
+        ?: "No active identity"
+
+    val identityUsername = selectedCharacter?.username
+        ?: selectedAccount?.username
+        ?: ""
 
     var content by remember {
         mutableStateOf("")
-    }
-
-    var editingPostId by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var characterMenuExpanded by remember {
-        mutableStateOf(false)
-    }
-
-    var pendingDeletePostId by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var statusMessage by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var isSaving by remember {
-        mutableStateOf(false)
     }
 
     var selectedMediaUri by remember {
@@ -124,483 +198,320 @@ fun CreateScreen(
         mutableStateOf<String?>(null)
     }
 
+    var statusMessage by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var isSaving by remember {
+        mutableStateOf(false)
+    }
+
     val coroutineScope = rememberCoroutineScope()
 
     val galleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val mimeType = context.contentResolver.getType(uri)
-                ?.lowercase()
+            val mimeType = context.contentResolver
+                .getType(uri)
+                ?.substringBefore(';')
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
                 .orEmpty()
 
-            if (
-                mimeType.startsWith("image/") ||
-                mimeType.startsWith("video/")
-            ) {
-                selectedMediaUri = uri
-                selectedMediaType = if (
-                    mimeType.startsWith("video/")
-                ) {
-                    "VIDEO"
-                } else {
-                    "IMAGE"
+            when {
+                mimeType.startsWith("image/") -> {
+                    selectedMediaUri = uri
+                    selectedMediaType = "IMAGE"
+                    selectedMediaName = getSelectedFileName(
+                        context,
+                        uri
+                    )
+                    statusMessage = null
                 }
-                selectedMediaName = getSelectedFileName(context, uri)
-                statusMessage = null
-            } else {
-                statusMessage = "Please select an image or video."
+
+                mimeType.startsWith("video/") -> {
+                    selectedMediaUri = uri
+                    selectedMediaType = "VIDEO"
+                    selectedMediaName = getSelectedFileName(
+                        context,
+                        uri
+                    )
+                    statusMessage = null
+                }
+
+                else -> {
+                    statusMessage = "Please select an image or video."
+                }
             }
         }
     }
 
     LaunchedEffect(selectedAccountId) {
-        editingPostId = null
         content = ""
-        selectedCharacterId = ""
-        pendingDeletePostId = null
         selectedMediaUri = null
         selectedMediaType = null
         selectedMediaName = null
         statusMessage = null
     }
 
-    val accountPosts by postRepository
-        .postsForAccount(selectedAccountId)
-        .collectAsState(initial = emptyList())
-
-    val selectedAccount = accounts.firstOrNull {
-        it.id == selectedAccountId
-    }
-
-    val selectedCharacter = characters.firstOrNull {
-        it.id == selectedCharacterId
-    }
-
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 18.dp),
-        contentPadding = PaddingValues(vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    "Create",
-                    style = MaterialTheme.typography.headlineMedium
-                )
-
-                Text(
-                    "Share a thought, photo, or video with your SocialSim world.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        item {
-            if (selectedAccount != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SocialAvatar(
-                        displayName = selectedAccount.displayName,
-                        accountId = selectedAccount.id,
-                        size = 46.dp
-                    )
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            "Posting as ${selectedAccount.displayName}",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-
-                        Text(
-                            "@${selectedAccount.username}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    "Select a Main or Alt identity in Profile before creating posts.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Column(
+            modifier = Modifier.padding(top = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Create",
+                style = MaterialTheme.typography.headlineMedium
+            )
 
             Text(
-                "This account owns the post. AI accounts cannot be selected here.",
-                style = MaterialTheme.typography.bodySmall,
+                text = "Share something with your SocialSim world.",
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant
-                )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        "Post as character (optional)",
-                        style = MaterialTheme.typography.titleSmall
-                    )
+                if (identityIsValid && selectedAccount != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SocialAvatar(
+                            displayName = identityDisplayName,
+                            accountId = selectedAccount.id,
+                            characterId = selectedCharacterId,
+                            size = 46.dp
+                        )
 
-                    Box {
-                        OutlinedButton(
-                            onClick = {
-                                characterMenuExpanded = true
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                        Spacer(modifier = Modifier.width(11.dp))
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                selectedCharacter?.let {
-                                    "${it.displayName}  @${it.username}"
-                                } ?: "Post as account"
+                                text = "Posting as $identityDisplayName",
+                                style = MaterialTheme.typography.titleSmall
                             )
-                        }
 
-                        DropdownMenu(
-                            expanded = characterMenuExpanded,
-                            onDismissRequest = {
-                                characterMenuExpanded = false
-                            }
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text("Post as account")
+                            Text(
+                                text = "@$identityUsername",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Text(
+                                text = when {
+                                    selectedCharacter != null ->
+                                        "Major Character identity"
+
+                                    selectedAccount.accountType.equals(
+                                        "ALT",
+                                        ignoreCase = true
+                                    ) -> "Alt account"
+
+                                    else -> "Main account"
                                 },
-                                onClick = {
-                                    selectedCharacterId = ""
-                                    characterMenuExpanded = false
-                                }
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
-
-                            characters.forEach { character ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            "${character.displayName}  @${character.username}"
-                                        )
-                                    },
-                                    onClick = {
-                                        selectedCharacterId = character.id
-                                        characterMenuExpanded = false
-                                    }
-                                )
-                            }
                         }
                     }
-
-                    OutlinedTextField(
-                        value = content,
-                        onValueChange = {
-                            content = it
-                            statusMessage = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = {
-                            Text("What's happening?")
-                        },
-                        placeholder = {
-                            Text("Write a caption or describe your media...")
-                        },
-                        minLines = 4,
-                        maxLines = 10,
-                        enabled = !isSaving
+                } else {
+                    Text(
+                        text = "No valid active identity",
+                        style = MaterialTheme.typography.titleMedium
                     )
-
-                    OutlinedButton(
-                        onClick = {
-                            galleryPicker.launch(
-                                arrayOf("image/*", "video/*")
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !isSaving && editingPostId == null
-                    ) {
-                        Text(
-                            if (selectedMediaUri == null) {
-                                "Add photo or video"
-                            } else {
-                                "Change photo or video"
-                            }
-                        )
-                    }
-
-                    if (selectedMediaUri != null) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    if (selectedMediaType == "VIDEO") {
-                                        "Video selected"
-                                    } else {
-                                        "Photo selected"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-
-                                Text(
-                                    selectedMediaName ?: "Selected gallery file",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                TextButton(
-                                    onClick = {
-                                        selectedMediaUri = null
-                                        selectedMediaType = null
-                                        selectedMediaName = null
-                                    },
-                                    enabled = !isSaving
-                                ) {
-                                    Text("Remove attachment")
-                                }
-                            }
-                        }
-
-                        Text(
-                            "Add a caption or describe what the photo or video shows. SocialSim's local text models use your description and the media type as context.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
 
                     Text(
-                        "Posts are published with PUBLIC visibility. Images up to 30 MB and videos up to 150 MB are supported.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Choose MAIN, ALT, or an active Major Character account from the account drawer before publishing.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
 
-                    Button(
-                        onClick = {
-                            val accountId = selectedAccountId
-                            val characterId = selectedCharacterId
-                                .takeIf { it.isNotBlank() }
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = {
+                        content = it
+                        statusMessage = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp),
+                    enabled = identityIsValid && !isSaving,
+                    placeholder = {
+                        Text("What's happening?")
+                    },
+                    minLines = 5,
+                    maxLines = 8
+                )
 
-                            val postContent = content
-                            val mediaUri = selectedMediaUri
-                            val postIdToEdit = editingPostId
+                OutlinedButton(
+                    onClick = {
+                        galleryPicker.launch(
+                            arrayOf("image/*", "video/*")
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = identityIsValid && !isSaving
+                ) {
+                    Text(
+                        if (selectedMediaUri == null) {
+                            "Add photo or video"
+                        } else {
+                            "Change photo or video"
+                        }
+                    )
+                }
 
-                            coroutineScope.launch {
-                                isSaving = true
-                                statusMessage = null
+                if (selectedMediaUri != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = if (selectedMediaType == "VIDEO") {
+                                    "Video attached"
+                                } else {
+                                    "Photo attached"
+                                },
+                                style = MaterialTheme.typography.titleSmall
+                            )
 
-                                try {
-                                    if (postIdToEdit != null) {
-                                        postRepository.updateTextPost(
-                                            postId = postIdToEdit,
-                                            accountId = accountId,
-                                            characterId = characterId,
-                                            content = postContent
-                                        )
+                            Text(
+                                text = selectedMediaName
+                                    ?: "Selected gallery file",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
-                                        statusMessage = "Post updated successfully."
-                                    } else if (mediaUri != null) {
-                                        postMediaRepository.createMediaPost(
-                                            accountId = accountId,
-                                            characterId = characterId,
-                                            caption = postContent,
-                                            selectedMediaUri = mediaUri
-                                        )
-
-                                        statusMessage = "Photo or video published successfully."
-                                    } else {
-                                        postRepository.createTextPost(
-                                            accountId = accountId,
-                                            characterId = characterId,
-                                            content = postContent
-                                        )
-
-                                        statusMessage = "Post published successfully."
-                                    }
-
-                                    content = ""
-                                    selectedCharacterId = ""
-                                    editingPostId = null
+                            TextButton(
+                                onClick = {
                                     selectedMediaUri = null
                                     selectedMediaType = null
                                     selectedMediaName = null
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "The post could not be saved."
-                                } finally {
-                                    isSaving = false
-                                }
+                                    statusMessage = null
+                                },
+                                enabled = !isSaving
+                            ) {
+                                Text("Remove attachment")
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = selectedAccountId.isNotBlank() &&
-                            !isSaving &&
-                            (
-                                content.isNotBlank() ||
-                                    selectedMediaUri != null
-                                )
-                    ) {
-                        Text(
-                            when {
-                                isSaving -> "Saving…"
-                                editingPostId != null -> "Save changes"
-                                selectedMediaUri != null -> "Publish media post"
-                                else -> "Publish post"
-                            }
-                        )
-                    }
-
-                    if (editingPostId != null) {
-                        TextButton(
-                            onClick = {
-                                editingPostId = null
-                                content = ""
-                                selectedCharacterId = ""
-                                statusMessage = null
-                            }
-                        ) {
-                            Text("Cancel editing")
                         }
                     }
-
-                    statusMessage?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
-            }
-        }
 
-        item {
-            Text(
-                "Posts owned by this account",
-                style = MaterialTheme.typography.titleLarge
-            )
-        }
-
-        if (selectedAccountId.isBlank()) {
-            item {
-                EmptySectionCard(
-                    "No active account",
-                    "Create or activate a Main or Alt account before publishing posts."
-                )
-            }
-        } else if (accountPosts.isEmpty()) {
-            item {
-                EmptySectionCard(
-                    "No posts yet",
-                    "This account has not published any posts yet."
-                )
-            }
-        } else {
-            items(
-                accountPosts,
-                key = { it.id }
-            ) { post ->
-                OwnedPostCard(
-                    post = post,
-                    characters = characters,
-                    accountName = selectedAccount?.displayName ?: "Account",
-                    accountUsername = selectedAccount?.username ?: "unknown",
-                    onEdit = {
-                        editingPostId = post.id
-                        content = post.content
-                        selectedCharacterId = post.authorCharacterId.orEmpty()
-                        selectedMediaUri = null
-                        selectedMediaType = null
-                        selectedMediaName = null
-                        statusMessage = null
-                    },
-                    onDelete = {
-                        pendingDeletePostId = post.id
-                    }
-                )
-            }
-        }
-    }
-
-    if (pendingDeletePostId != null) {
-        AlertDialog(
-            onDismissRequest = {
-                pendingDeletePostId = null
-            },
-            title = {
-                Text("Delete this post?")
-            },
-            text = {
                 Text(
-                    "The post will be archived and removed from the public timeline. You can add restoration controls in a later batch."
+                    text = "Posts are public. Images up to 30 MB and videos up to 150 MB are supported.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val postId = pendingDeletePostId
-                        val accountId = selectedAccountId
-                        pendingDeletePostId = null
 
-                        if (postId != null) {
-                            coroutineScope.launch {
-                                try {
-                                    postRepository.archivePost(
-                                        postId,
-                                        accountId
+                Button(
+                    onClick = {
+                        val accountId = selectedAccountId
+                        val characterId = selectedCharacterId
+                        val postContent = content.trim()
+                        val mediaUri = selectedMediaUri
+
+                        coroutineScope.launch {
+                            isSaving = true
+                            statusMessage = null
+
+                            try {
+                                if (mediaUri != null) {
+                                    postMediaRepository.createMediaPost(
+                                        accountId = accountId,
+                                        characterId = characterId,
+                                        caption = postContent,
+                                        selectedMediaUri = mediaUri
                                     )
 
-                                    if (editingPostId == postId) {
-                                        editingPostId = null
-                                        content = ""
-                                        selectedCharacterId = ""
-                                    }
+                                    statusMessage =
+                                        "Photo or video published successfully."
+                                } else {
+                                    postRepository.createTextPost(
+                                        accountId = accountId,
+                                        characterId = characterId,
+                                        content = postContent
+                                    )
 
-                                    statusMessage = "Post archived."
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "The post could not be deleted."
+                                    statusMessage =
+                                        "Post published successfully."
                                 }
+
+                                content = ""
+                                selectedMediaUri = null
+                                selectedMediaType = null
+                                selectedMediaName = null
+                            } catch (exception: Exception) {
+                                statusMessage = exception.message
+                                    ?: "The post could not be published."
+                            } finally {
+                                isSaving = false
                             }
                         }
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = identityIsValid &&
+                        selectedAccountId.isNotBlank() &&
+                        !isSaving &&
+                        (
+                            content.isNotBlank() ||
+                                selectedMediaUri != null
+                            )
                 ) {
-                    Text("Archive post")
+                    Text(
+                        when {
+                            isSaving -> "Publishing…"
+                            selectedMediaUri != null -> "Publish post"
+                            else -> "Post"
+                        }
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        pendingDeletePostId = null
-                    }
-                ) {
-                    Text("Cancel")
+
+                statusMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (
+                            message.contains(
+                                "successfully",
+                                ignoreCase = true
+                            )
+                        ) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
                 }
             }
-        )
+        }
     }
 }
 
@@ -633,115 +544,4 @@ private fun getSelectedFileName(
     } catch (_: Exception) {
         null
     }
-}
-
-@Composable
-private fun OwnedPostCard(
-    post: PostEntity,
-    characters: List<CharacterEntity>,
-    accountName: String,
-    accountUsername: String,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val character = characters.firstOrNull {
-        it.id == post.authorCharacterId
-    }
-
-    val authorName = character?.displayName ?: accountName
-    val authorHandle = character?.username ?: accountUsername
-
-    Column(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            SocialAvatar(
-                displayName = authorName,
-                accountId = post.authorAccountId,
-                characterId = post.authorCharacterId,
-                size = 44.dp
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        authorName,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-
-                    Text(
-                        "@$authorHandle",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Text(
-                        "· ${
-                            DateFormat.getDateTimeInstance(
-                                DateFormat.SHORT,
-                                DateFormat.SHORT
-                            ).format(Date(post.createdAt))
-                        }",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (post.content.isNotBlank()) {
-                    Text(
-                        post.content,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                }
-
-                if (post.postType == "IMAGE" || post.postType == "VIDEO") {
-                    Text(
-                        if (post.postType == "VIDEO") {
-                            "Video attachment"
-                        } else {
-                            "Photo attachment"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TextButton(onClick = onEdit) {
-                        Text("Edit")
-                    }
-
-                    TextButton(onClick = onDelete) {
-                        Text("Delete")
-                    }
-                }
-            }
-        }
-
-        CreateHairline()
-    }
-}
-
-@Composable
-private fun CreateHairline() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant)
-    )
 }
