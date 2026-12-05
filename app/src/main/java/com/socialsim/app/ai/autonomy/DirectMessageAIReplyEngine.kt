@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ai.autonomy
 
 import androidx.room.withTransaction
@@ -11,6 +10,7 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.DirectMessageEntity
 import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.CharacterPresenceStore
+import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.MemoryRepository
 import kotlinx.coroutines.flow.first
 import java.util.Locale
@@ -18,7 +18,8 @@ import java.util.Locale
 class DirectMessageAIReplyEngine(
     private val database: AppDatabase,
     private val modelSwapper: LlamaModelSwapper,
-    private val presenceStore: CharacterPresenceStore
+    private val presenceStore: CharacterPresenceStore,
+    private val typingStore: DirectMessageTypingStore
 ) {
 
     companion object {
@@ -449,15 +450,44 @@ class DirectMessageAIReplyEngine(
         }
 
         /*
-         * Generate using the assigned local Social AI model.
+         * Mark this AI account as typing only while the local model
+         * is actually generating its direct-message reply.
+         *
+         * The indicator is cleared in finally, including when
+         * generation fails or the coroutine is cancelled.
          */
-        val generated = modelSwapper.generate(
-            role = role,
-            prompt = prompt,
-            maxTokens = MAX_GENERATION_TOKENS,
-            contextSize = MODEL_CONTEXT_SIZE
-        ).getOrElse {
-            return false
+        try {
+            typingStore.setTyping(
+                conversationId = candidate.conversationId,
+                accountId = candidate.aiAccountId,
+                isTyping = true
+            )
+        } catch (_: Exception) {
+            // Typing indicator storage must never block message generation.
+        }
+
+        val generated = try {
+
+            modelSwapper.generate(
+                role = role,
+                prompt = prompt,
+                maxTokens = MAX_GENERATION_TOKENS,
+                contextSize = MODEL_CONTEXT_SIZE
+            ).getOrElse {
+                return false
+            }
+
+        } finally {
+
+            try {
+                typingStore.setTyping(
+                    conversationId = candidate.conversationId,
+                    accountId = candidate.aiAccountId,
+                    isTyping = false
+                )
+            } catch (_: Exception) {
+                // Expiration in the typing store handles interrupted cleanup.
+            }
         }
 
         val replyText = cleanReply(generated)
