@@ -22,6 +22,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,12 +38,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.FollowRepository
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -58,6 +63,52 @@ fun HomeScreen(
         .collectAsStateWithLifecycle(initialValue = null)
 
     val selectedAccountId = activeAccountIdValue.orEmpty()
+
+    val context = LocalContext.current
+
+    val database = remember(context) {
+        AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    val followRepository = remember(database) {
+        FollowRepository(
+            accountDao = database.accountDao(),
+            followDao = database.followDao()
+        )
+    }
+
+    val followingIds by remember(
+        followRepository,
+        selectedAccountId
+    ) {
+        if (selectedAccountId.isBlank()) {
+            flowOf(emptySet())
+        } else {
+            followRepository.followingIds(selectedAccountId)
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = emptySet()
+    )
+
+    var selectedFeedTab by rememberSaveable {
+        mutableStateOf(0)
+    }
+
+    val visibleFeedPosts = remember(
+        feedPosts,
+        followingIds,
+        selectedFeedTab
+    ) {
+        if (selectedFeedTab == 0) {
+            feedPosts
+        } else {
+            feedPosts.filter { feedPost ->
+                feedPost.author?.id?.let {
+                    it in followingIds
+                } == true
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -95,7 +146,35 @@ fun HomeScreen(
             )
         }
 
-        if (feedPosts.isEmpty()) {
+        item {
+            TabRow(
+                selectedTabIndex = selectedFeedTab,
+                containerColor = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.primary
+            ) {
+                Tab(
+                    selected = selectedFeedTab == 0,
+                    onClick = {
+                        selectedFeedTab = 0
+                    },
+                    text = {
+                        Text("For you")
+                    }
+                )
+
+                Tab(
+                    selected = selectedFeedTab == 1,
+                    onClick = {
+                        selectedFeedTab = 1
+                    },
+                    text = {
+                        Text("Following")
+                    }
+                )
+            }
+        }
+
+        if (visibleFeedPosts.isEmpty()) {
             item {
                 Column(
                     modifier = Modifier
@@ -103,15 +182,27 @@ fun HomeScreen(
                         .padding(18.dp)
                 ) {
                     EmptySectionCard(
-                        title = "Your timeline is empty",
-                        description = "Public posts will appear here as soon as an account shares something."
+                        title = if (selectedFeedTab == 0) {
+                            "Your timeline is empty"
+                        } else {
+                            "No posts from followed accounts yet"
+                        },
+                        description = if (selectedFeedTab == 0) {
+                            "Public posts will appear here as soon as an account shares something."
+                        } else if (selectedAccountId.isBlank()) {
+                            "Choose a Main or Alt identity to see its Following timeline."
+                        } else {
+                            "Follow accounts in Explore and their public posts will appear here."
+                        }
                     )
                 }
             }
         } else {
             items(
-                items = feedPosts,
-                key = { it.post.id }
+                items = visibleFeedPosts,
+                key = {
+                    it.post.id
+                }
             ) { feedPost ->
                 FeedPostCard(
                     feedPost = feedPost,
@@ -146,15 +237,23 @@ private fun FeedPostCard(
 
     val openAuthorProfile = {
         authorAccountId
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf {
+                it.isNotBlank()
+            }
             ?.let(onOpenProfile)
     }
 
-    val likedFlow = remember(post.id, selectedAccountId) {
+    val likedFlow = remember(
+        post.id,
+        selectedAccountId
+    ) {
         if (selectedAccountId.isBlank()) {
             flowOf(false)
         } else {
-            postRepository.isLiked(post.id, selectedAccountId)
+            postRepository.isLiked(
+                post.id,
+                selectedAccountId
+            )
         }
     }
 
@@ -163,7 +262,9 @@ private fun FeedPostCard(
     )
 
     val mediaUriFlow = remember(post.mediaReferenceId) {
-        postRepository.mediaUriForPost(post.mediaReferenceId)
+        postRepository.mediaUriForPost(
+            post.mediaReferenceId
+        )
     }
 
     val mediaUri by mediaUriFlow.collectAsStateWithLifecycle(
@@ -199,7 +300,9 @@ private fun FeedPostCard(
             Box(
                 modifier = Modifier.clickable(
                     enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = { openAuthorProfile() }
+                    onClick = {
+                        openAuthorProfile()
+                    }
                 )
             ) {
                 SocialAvatar(
@@ -210,14 +313,18 @@ private fun FeedPostCard(
                 )
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(
+                modifier = Modifier.width(10.dp)
+            )
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clickable(
                         enabled = !authorAccountId.isNullOrBlank(),
-                        onClick = { openAuthorProfile() }
+                        onClick = {
+                            openAuthorProfile()
+                        }
                     ),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -275,6 +382,7 @@ private fun FeedPostCard(
                                 postId = post.id,
                                 accountId = selectedAccountId
                             )
+
                             statusMessage = null
                         } catch (exception: Exception) {
                             statusMessage = exception.message
@@ -338,8 +446,11 @@ private fun CommentSection(
     selectedAccountId: String,
     onOpenProfile: (String) -> Unit
 ) {
-    val comments by postRepository.commentsForPost(parentPostId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val comments by postRepository
+        .commentsForPost(parentPostId)
+        .collectAsStateWithLifecycle(
+            initialValue = emptyList()
+        )
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -385,6 +496,7 @@ private fun CommentSection(
                 postRepository = postRepository,
                 onReply = {
                     replyTargetId = comment.post.id
+
                     replyTargetLabel =
                         comment.authorCharacter?.displayName
                             ?: comment.author?.displayName
@@ -404,7 +516,9 @@ private fun CommentSection(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(
+                    modifier = Modifier.width(8.dp)
+                )
 
                 TextButton(
                     onClick = {
@@ -493,7 +607,9 @@ private fun CommentRow(
 ) {
     val replies by postRepository
         .commentsForPost(comment.post.id)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+        .collectAsStateWithLifecycle(
+            initialValue = emptyList()
+        )
 
     val displayName = comment.authorCharacter?.displayName
         ?: comment.author?.displayName
@@ -507,7 +623,9 @@ private fun CommentRow(
 
     val openAuthorProfile = {
         authorAccountId
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf {
+                it.isNotBlank()
+            }
             ?.let(onOpenProfile)
     }
 
@@ -523,7 +641,9 @@ private fun CommentRow(
             Box(
                 modifier = Modifier.clickable(
                     enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = { openAuthorProfile() }
+                    onClick = {
+                        openAuthorProfile()
+                    }
                 )
             ) {
                 SocialAvatar(
@@ -534,12 +654,16 @@ private fun CommentRow(
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(
+                modifier = Modifier.width(8.dp)
+            )
 
             Column(
                 modifier = Modifier.clickable(
                     enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = { openAuthorProfile() }
+                    onClick = {
+                        openAuthorProfile()
+                    }
                 ),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
@@ -592,7 +716,9 @@ private fun CommentRow(
                         enabled = !replyAccountId.isNullOrBlank()
                     ) {
                         replyAccountId
-                            ?.takeIf { it.isNotBlank() }
+                            ?.takeIf {
+                                it.isNotBlank()
+                            }
                             ?.let(onOpenProfile)
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -609,7 +735,9 @@ private fun CommentRow(
     }
 }
 
-private fun formatRelativePostDate(timestamp: Long): String {
+private fun formatRelativePostDate(
+    timestamp: Long
+): String {
     return DateUtils.getRelativeTimeSpanString(
         timestamp,
         System.currentTimeMillis(),
