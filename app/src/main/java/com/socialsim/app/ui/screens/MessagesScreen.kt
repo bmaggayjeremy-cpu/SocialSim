@@ -41,8 +41,10 @@ import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageReactionRepository
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.GroupChatRepository
+import com.socialsim.app.data.repository.UnreadCountRepository
 import com.socialsim.app.ui.components.DirectMessageBubble
 import com.socialsim.app.ui.components.DirectMessageDateSeparator
+import com.socialsim.app.ui.components.UnreadCountBadge
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -151,9 +153,18 @@ private fun DirectMessagesContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val reactionRepository = remember(context) {
-        DirectMessageReactionRepository(
-            AppDatabase.getDatabase(context.applicationContext)
+    val database = remember(context) {
+        AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    val reactionRepository = remember(database) {
+        DirectMessageReactionRepository(database)
+    }
+
+    val unreadCountRepository = remember(database, context) {
+        UnreadCountRepository(
+            database = database,
+            context = context.applicationContext
         )
     }
 
@@ -184,6 +195,29 @@ private fun DirectMessagesContent(
     val conversations by conversationsFlow.collectAsState(
         initial = emptyList()
     )
+
+    val unreadConversationsFlow = remember(
+        activeAccountId,
+        unreadCountRepository
+    ) {
+        if (!activeAccountId.isNullOrBlank()) {
+            unreadCountRepository.observeUnreadConversations(
+                activeAccountId!!
+            )
+        } else {
+            flowOf(emptyList())
+        }
+    }
+
+    val unreadConversations by unreadConversationsFlow.collectAsState(
+        initial = emptyList()
+    )
+
+    val unreadByConversation = remember(unreadConversations) {
+        unreadConversations.associate {
+            it.conversationId to it.unreadCount
+        }
+    }
 
     var selectedConversationId by remember {
         mutableStateOf<String?>(null)
@@ -281,6 +315,26 @@ private fun DirectMessagesContent(
         invitationLocation = ""
         showInvitationForm = false
         statusMessage = ""
+    }
+
+    /*
+     * Mark only this account's conversation as read when it is opened.
+     * The repository validates membership and updates that account's
+     * lastReadAt timestamp. The other participant is unaffected.
+     */
+    LaunchedEffect(selectedConversationId, activeAccountId) {
+        val conversationId = selectedConversationId
+        val accountId = activeAccountId
+
+        if (
+            !conversationId.isNullOrBlank() &&
+            !accountId.isNullOrBlank()
+        ) {
+            unreadCountRepository.markConversationRead(
+                conversationId = conversationId,
+                accountId = accountId
+            )
+        }
     }
 
     /*
@@ -459,6 +513,9 @@ private fun DirectMessagesContent(
             } else {
                 conversations.forEach { item ->
                     val account = item.otherAccount
+                    val unreadCount = unreadByConversation[
+                        item.conversation.id
+                    ] ?: 0
 
                     Row(
                         modifier = Modifier
@@ -502,6 +559,8 @@ private fun DirectMessagesContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        UnreadCountBadge(count = unreadCount)
 
                         OutlinedButton(
                             onClick = {
