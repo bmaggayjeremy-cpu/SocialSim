@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.background
@@ -22,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +56,12 @@ private val ExploreMutedTextColor =
 private val ExploreDividerColor =
     androidx.compose.ui.graphics.Color(0xFF2F3336)
 
+private enum class ExploreFilter {
+    ALL,
+    ACCOUNTS,
+    POSTS
+}
+
 @Composable
 fun ExploreScreen(
     followRepository: FollowRepository,
@@ -83,19 +89,13 @@ fun ExploreScreen(
     }
 
     val accounts by followRepository.activeAccounts
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val feedPosts by postRepository.publicTimeline
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val activeAccountIdValue by activeIdentityStore.activeAccountId
-        .collectAsStateWithLifecycle(
-            initialValue = null
-        )
+        .collectAsStateWithLifecycle(initialValue = null)
 
     val selectedAccountId = activeAccountIdValue.orEmpty()
 
@@ -112,9 +112,7 @@ fun ExploreScreen(
         } else {
             followRepository.followingIds(selectedAccountId)
         }
-    }.collectAsStateWithLifecycle(
-        initialValue = emptySet()
-    )
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
 
     val followerCount by remember(
         followRepository,
@@ -125,9 +123,7 @@ fun ExploreScreen(
         } else {
             followRepository.followerCount(selectedAccountId)
         }
-    }.collectAsStateWithLifecycle(
-        initialValue = 0
-    )
+    }.collectAsStateWithLifecycle(initialValue = 0)
 
     val followingCount by remember(
         followRepository,
@@ -138,17 +134,50 @@ fun ExploreScreen(
         } else {
             followRepository.followingCount(selectedAccountId)
         }
-    }.collectAsStateWithLifecycle(
-        initialValue = 0
-    )
+    }.collectAsStateWithLifecycle(initialValue = 0)
+
+    var selectedCharacterId by remember(selectedAccountId) {
+        mutableStateOf<String?>(null)
+    }
+
+    LaunchedEffect(selectedAccountId, selectedAccount?.accountType) {
+        selectedCharacterId = null
+
+        if (selectedAccount?.accountType.equals("AI", true)) {
+            selectedCharacterId = try {
+                val link = database.characterAccountLinkDao()
+                    .getByAccountId(selectedAccountId)
+
+                link?.characterId?.takeIf { characterId ->
+                    val character = database.characterDao()
+                        .getById(characterId)
+
+                    character?.isActive == true &&
+                        character.isMajorCharacter
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
 
     var searchQuery by remember {
         mutableStateOf("")
     }
 
+    var selectedFilter by remember {
+        mutableStateOf(ExploreFilter.ALL)
+    }
+
     var statusMessage by remember {
         mutableStateOf<String?>(null)
     }
+
+    var isReposting by remember {
+        mutableStateOf(false)
+    }
+
+    val scope = rememberCoroutineScope()
 
     val searchNeedle = searchQuery
         .trim()
@@ -167,17 +196,11 @@ fun ExploreScreen(
                     }
                     .toList()
             }
-            .groupingBy {
-                it
-            }
+            .groupingBy { it }
             .eachCount()
             .entries
-            .sortedByDescending {
-                it.value
-            }
-            .map {
-                it.key to it.value
-            }
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
     }
 
     val visibleTopics = trendingTopics
@@ -187,34 +210,61 @@ fun ExploreScreen(
         }
         .take(8)
 
-    val matchingAccounts = accounts
-        .filter { account ->
-            account.id != selectedAccountId &&
-                (
-                    searchNeedle.isBlank() ||
-                        account.displayName.contains(
-                            searchNeedle,
-                            ignoreCase = true
-                        ) ||
-                        account.username.contains(
-                            searchNeedle,
-                            ignoreCase = true
-                        ) ||
-                        account.bio.contains(
-                            searchNeedle,
-                            ignoreCase = true
-                        )
+    val matchingAccounts = accounts.filter { account ->
+        account.id != selectedAccountId &&
+            (
+                searchNeedle.isBlank() ||
+                    account.displayName.contains(
+                        searchNeedle,
+                        ignoreCase = true
+                    ) ||
+                    account.username.contains(
+                        searchNeedle,
+                        ignoreCase = true
+                    ) ||
+                    account.bio.contains(
+                        searchNeedle,
+                        ignoreCase = true
                     )
-        }
+                )
+    }
 
-    val suggestedAccounts = if (searchNeedle.isBlank()) {
+    val visibleAccounts = if (searchNeedle.isBlank()) {
         matchingAccounts
-            .filter {
-                it.id !in followingIds
-            }
-            .take(5)
+            .filter { it.id !in followingIds }
+            .take(6)
     } else {
-        matchingAccounts.take(10)
+        matchingAccounts.take(15)
+    }
+
+    val matchingPosts = feedPosts.filter { feedPost ->
+        searchNeedle.isBlank() ||
+            feedPost.post.content.contains(
+                searchNeedle,
+                ignoreCase = true
+            ) ||
+            feedPost.author?.username?.contains(
+                searchNeedle,
+                ignoreCase = true
+            ) == true ||
+            feedPost.author?.displayName?.contains(
+                searchNeedle,
+                ignoreCase = true
+            ) == true ||
+            feedPost.authorCharacter?.username?.contains(
+                searchNeedle,
+                ignoreCase = true
+            ) == true ||
+            feedPost.authorCharacter?.displayName?.contains(
+                searchNeedle,
+                ignoreCase = true
+            ) == true
+    }
+
+    val visiblePosts = if (searchNeedle.isBlank()) {
+        matchingPosts.take(6)
+    } else {
+        matchingPosts.take(15)
     }
 
     LazyColumn(
@@ -239,7 +289,7 @@ fun ExploreScreen(
                 )
 
                 Text(
-                    text = "Discover what's happening in your SocialSim world.",
+                    text = "Discover accounts and posts in your SocialSim world.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ExploreMutedTextColor
                 )
@@ -255,246 +305,309 @@ fun ExploreScreen(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = 10.dp),
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
                 placeholder = {
-                    Text("Search people and topics")
+                    Text("Search accounts and posts")
                 }
             )
         }
 
-        if (selectedAccount == null) {
-            item {
-                EmptySectionCard(
-                    title = "No active identity",
-                    description = "Choose a Main or Alt identity in Profile to follow accounts and build connections."
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ExploreFilterButton(
+                    label = "All",
+                    selected = selectedFilter == ExploreFilter.ALL,
+                    onClick = { selectedFilter = ExploreFilter.ALL }
+                )
+
+                ExploreFilterButton(
+                    label = "Accounts",
+                    selected = selectedFilter == ExploreFilter.ACCOUNTS,
+                    onClick = { selectedFilter = ExploreFilter.ACCOUNTS }
+                )
+
+                ExploreFilterButton(
+                    label = "Posts",
+                    selected = selectedFilter == ExploreFilter.POSTS,
+                    onClick = { selectedFilter = ExploreFilter.POSTS }
                 )
             }
-        } else {
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 18.dp)
-                        .clickable {
-                            onOpenProfile(selectedAccount.id)
-                        },
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Row(
+        }
+
+        if (selectedFilter == ExploreFilter.ALL) {
+            if (selectedAccount == null) {
+                item {
+                    EmptySectionCard(
+                        title = "No active identity",
+                        description = "Choose an account in the profile drawer to follow people and repost updates."
+                    )
+                }
+            } else {
+                item {
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(bottom = 18.dp)
+                            .clickable {
+                                onOpenProfile(selectedAccount.id)
+                            },
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        shape = RoundedCornerShape(16.dp)
                     ) {
-                        SocialAvatar(
-                            displayName = selectedAccount.displayName,
-                            accountId = selectedAccount.id,
-                            size = 48.dp
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SocialAvatar(
+                                displayName = selectedAccount.displayName,
+                                accountId = selectedAccount.id,
+                                size = 48.dp
+                            )
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = selectedAccount.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+
+                                Text(
+                                    text = "@${selectedAccount.username}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ExploreMutedTextColor
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "$followerCount",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+
+                                Text(
+                                    text = "Followers",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ExploreMutedTextColor
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "$followingCount",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+
+                                Text(
+                                    text = "Following",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ExploreMutedTextColor
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (selectedFilter == ExploreFilter.ALL ||
+            selectedFilter == ExploreFilter.POSTS
+        ) {
+            if (searchNeedle.isBlank() && selectedFilter == ExploreFilter.ALL) {
+                item {
+                    ExploreSectionHeading(
+                        title = "Trending in SocialSim",
+                        subtitle = "Topics appearing in public posts"
+                    )
+                }
+
+                if (visibleTopics.isEmpty()) {
+                    item {
+                        EmptySectionCard(
+                            title = if (trendingTopics.isEmpty()) {
+                                "No trending topics yet"
+                            } else {
+                                "No matching topics"
+                            },
+                            description = if (trendingTopics.isEmpty()) {
+                                "Hashtags from public posts will appear here as your world becomes more active."
+                            } else {
+                                "Try another search to find a topic."
+                            }
                         )
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = selectedAccount.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            Text(
-                                text = "@${selectedAccount.username}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ExploreMutedTextColor
-                            )
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "$followerCount",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-
-                            Text(
-                                text = "Followers",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ExploreMutedTextColor
-                            )
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "$followingCount",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-
-                            Text(
-                                text = "Following",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ExploreMutedTextColor
-                            )
-                        }
                     }
-                }
-            }
-        }
-
-        item {
-            ExploreSectionHeading(
-                title = "Trending in SocialSim",
-                subtitle = "Topics appearing in public posts"
-            )
-        }
-
-        if (visibleTopics.isEmpty()) {
-            item {
-                EmptySectionCard(
-                    title = if (trendingTopics.isEmpty()) {
-                        "No trending topics yet"
-                    } else {
-                        "No matching topics"
-                    },
-                    description = if (trendingTopics.isEmpty()) {
-                        "Hashtags from public posts will appear here as your world becomes more active."
-                    } else {
-                        "Try another search to find a topic."
-                    }
-                )
-            }
-        } else {
-            items(
-                items = visibleTopics,
-                key = {
-                    "topic_${it.first}"
-                }
-            ) { topic ->
-                TrendingTopicCard(
-                    topic = topic.first,
-                    postCount = topic.second,
-                    onClick = {
-                        searchQuery = "#${topic.first}"
-                    }
-                )
-            }
-        }
-
-        item {
-            ExploreSectionHeading(
-                title = "What's happening",
-                subtitle = "Recent activity from your public timeline"
-            )
-        }
-
-        val latestPosts = if (searchNeedle.isBlank()) {
-            feedPosts.take(4)
-        } else {
-            feedPosts.filter { feedPost ->
-                feedPost.post.content.contains(
-                    searchNeedle,
-                    ignoreCase = true
-                ) ||
-                    feedPost.author?.username?.contains(
-                        searchNeedle,
-                        ignoreCase = true
-                    ) == true ||
-                    feedPost.author?.displayName?.contains(
-                        searchNeedle,
-                        ignoreCase = true
-                    ) == true
-            }.take(6)
-        }
-
-        if (latestPosts.isEmpty()) {
-            item {
-                EmptySectionCard(
-                    title = "Nothing to show yet",
-                    description = "Recent public posts will appear here when accounts share updates."
-                )
-            }
-        } else {
-            items(
-                items = latestPosts,
-                key = {
-                    "happening_${it.post.id}"
-                }
-            ) { feedPost ->
-                HappeningPostCard(
-                    feedPost = feedPost,
-                    onOpenProfile = onOpenProfile
-                )
-            }
-        }
-
-        item {
-            ExploreSectionHeading(
-                title = if (searchNeedle.isBlank()) {
-                    "Who to follow"
                 } else {
-                    "People"
-                },
-                subtitle = if (searchNeedle.isBlank()) {
-                    "Accounts you haven't followed yet"
-                } else {
-                    "Matching accounts in your SocialSim world"
+                    items(
+                        items = visibleTopics,
+                        key = { "topic_${it.first}" }
+                    ) { topic ->
+                        TrendingTopicCard(
+                            topic = topic.first,
+                            postCount = topic.second,
+                            onClick = {
+                                searchQuery = "#${topic.first}"
+                                selectedFilter = ExploreFilter.POSTS
+                            }
+                        )
+                    }
                 }
-            )
-        }
-
-        if (selectedAccount == null) {
-            item {
-                Text(
-                    text = "Choose a Main or Alt identity to follow accounts.",
-                    color = ExploreMutedTextColor,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
             }
-        } else if (suggestedAccounts.isEmpty()) {
+
             item {
-                EmptySectionCard(
+                ExploreSectionHeading(
                     title = if (searchNeedle.isBlank()) {
-                        "You're all caught up"
+                        "What's happening"
                     } else {
-                        "No matching accounts"
+                        "Matching posts"
                     },
-                    description = if (searchNeedle.isBlank()) {
-                        "There are no new account suggestions right now."
+                    subtitle = if (searchNeedle.isBlank()) {
+                        "Recent activity from your public timeline"
                     } else {
-                        "Try searching for another name or handle."
+                        "Public posts matching your search"
                     }
                 )
             }
-        } else {
-            items(
-                items = suggestedAccounts,
-                key = {
-                    "account_${it.id}"
+
+            if (visiblePosts.isEmpty()) {
+                item {
+                    EmptySectionCard(
+                        title = if (searchNeedle.isBlank()) {
+                            "Nothing to show yet"
+                        } else {
+                            "No matching posts"
+                        },
+                        description = if (searchNeedle.isBlank()) {
+                            "Recent public posts will appear here when accounts share updates."
+                        } else {
+                            "Try another name, handle, or phrase."
+                        }
+                    )
                 }
-            ) { account ->
-                DiscoverAccountRow(
-                    account = account,
-                    followerAccountId = selectedAccountId,
-                    followRepository = followRepository,
-                    database = database,
-                    presenceStore = presenceStore,
-                    isFollowing = account.id in followingIds,
-                    onFollowError = {
-                        statusMessage = it
+            } else {
+                items(
+                    items = visiblePosts,
+                    key = { "post_${it.post.id}" }
+                ) { feedPost ->
+                    HappeningPostCard(
+                        feedPost = feedPost,
+                        onOpenProfile = onOpenProfile,
+                        onRepost = {
+                            val activeAccount = selectedAccount
+
+                            if (activeAccount == null) {
+                                statusMessage = "Choose an active account before reposting."
+                            } else if (isReposting) {
+                                statusMessage = "A repost is already being saved."
+                            } else {
+                                isReposting = true
+                                statusMessage = null
+
+                                scope.launch {
+                                    try {
+                                        val created = postRepository.repost(
+                                            postId = feedPost.post.id,
+                                            accountId = activeAccount.id,
+                                            characterId = selectedCharacterId
+                                        )
+
+                                        statusMessage = if (created) {
+                                            "Reposted to @${activeAccount.username}."
+                                        } else {
+                                            "This account has already reposted that post."
+                                        }
+                                    } catch (exception: Exception) {
+                                        statusMessage = exception.message
+                                            ?: "Unable to repost this update."
+                                    } finally {
+                                        isReposting = false
+                                    }
+                                }
+                            }
+                        },
+                        repostEnabled = selectedAccount != null && !isReposting
+                    )
+                }
+            }
+        }
+
+        if (selectedFilter == ExploreFilter.ALL ||
+            selectedFilter == ExploreFilter.ACCOUNTS
+        ) {
+            item {
+                ExploreSectionHeading(
+                    title = if (searchNeedle.isBlank()) {
+                        "Who to follow"
+                    } else {
+                        "Matching accounts"
                     },
-                    onOpenProfile = onOpenProfile
+                    subtitle = if (searchNeedle.isBlank()) {
+                        "Accounts you haven't followed yet"
+                    } else {
+                        "Search across account names, handles, and bios"
+                    }
                 )
+            }
+
+            if (selectedAccount == null) {
+                item {
+                    Text(
+                        text = "Choose an active identity to follow accounts.",
+                        color = ExploreMutedTextColor,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+            } else if (visibleAccounts.isEmpty()) {
+                item {
+                    EmptySectionCard(
+                        title = if (searchNeedle.isBlank()) {
+                            "You're all caught up"
+                        } else {
+                            "No matching accounts"
+                        },
+                        description = if (searchNeedle.isBlank()) {
+                            "There are no new account suggestions right now."
+                        } else {
+                            "Try searching for another name or handle."
+                        }
+                    )
+                }
+            } else {
+                items(
+                    items = visibleAccounts,
+                    key = { "account_${it.id}" }
+                ) { account ->
+                    DiscoverAccountRow(
+                        account = account,
+                        followerAccountId = selectedAccountId,
+                        followRepository = followRepository,
+                        database = database,
+                        presenceStore = presenceStore,
+                        isFollowing = account.id in followingIds,
+                        onFollowError = { statusMessage = it },
+                        onOpenProfile = onOpenProfile
+                    )
+                }
             }
         }
 
@@ -513,6 +626,29 @@ fun ExploreScreen(
             Spacer(
                 modifier = Modifier.padding(bottom = 24.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun ExploreFilterButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            shape = RoundedCornerShape(22.dp)
+        ) {
+            Text(label)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(22.dp)
+        ) {
+            Text(label)
         }
     }
 }
@@ -590,7 +726,9 @@ private fun TrendingTopicCard(
 @Composable
 private fun HappeningPostCard(
     feedPost: FeedPost,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onRepost: () -> Unit,
+    repostEnabled: Boolean
 ) {
     val displayName = feedPost.authorCharacter?.displayName
         ?: feedPost.author?.displayName
@@ -605,16 +743,6 @@ private fun HappeningPostCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(
-                enabled = !accountId.isNullOrBlank()
-            ) {
-                accountId
-                    ?.takeIf {
-                        it.isNotBlank()
-                    }
-                    ?.let(onOpenProfile)
-            }
             .padding(
                 horizontal = 12.dp,
                 vertical = 12.dp
@@ -622,6 +750,13 @@ private fun HappeningPostCard(
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !accountId.isNullOrBlank()) {
+                    accountId
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let(onOpenProfile)
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
@@ -655,8 +790,20 @@ private fun HappeningPostCard(
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 3
+            maxLines = 5
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                enabled = repostEnabled,
+                onClick = onRepost
+            ) {
+                Text("Repost")
+            }
+        }
     }
 
     HorizontalDivider(
@@ -678,9 +825,7 @@ private fun DiscoverAccountRow(
 ) {
     val followerCount by followRepository
         .followerCount(account.id)
-        .collectAsStateWithLifecycle(
-            initialValue = 0
-        )
+        .collectAsStateWithLifecycle(initialValue = 0)
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -778,11 +923,7 @@ private fun DiscoverAccountRow(
                     }
                 ) {
                     Text(
-                        if (isProcessing) {
-                            "Wait…"
-                        } else {
-                            "Following"
-                        }
+                        if (isProcessing) "Wait…" else "Following"
                     )
                 }
             } else {
@@ -811,11 +952,7 @@ private fun DiscoverAccountRow(
                     }
                 ) {
                     Text(
-                        if (isProcessing) {
-                            "Wait…"
-                        } else {
-                            "Follow"
-                        }
+                        if (isProcessing) "Wait…" else "Follow"
                     )
                 }
             }
@@ -830,10 +967,7 @@ private fun DiscoverAccountRow(
 
 /**
  * Shows presence only for a valid, active AI account that has
- * an active linked character.
- *
- * MAIN and ALT accounts are deliberately excluded before
- * looking up any character link.
+ * an active linked character. MAIN and ALT accounts are excluded.
  */
 @Composable
 private fun DiscoverAccountPresence(
@@ -852,7 +986,6 @@ private fun DiscoverAccountPresence(
     ) {
         presence = null
 
-        // Human identities must never receive AI presence.
         if (
             !account.isActive ||
             !account.accountType.equals("AI", ignoreCase = true)
@@ -860,8 +993,6 @@ private fun DiscoverAccountPresence(
             return@LaunchedEffect
         }
 
-        // Resolve the linked character using the existing
-        // Room v4 relationship table.
         val link = database.characterAccountLinkDao()
             .getByAccountId(account.id)
             ?: return@LaunchedEffect
@@ -874,7 +1005,6 @@ private fun DiscoverAccountPresence(
             return@LaunchedEffect
         }
 
-        // Refresh once, then observe DataStore updates.
         presenceStore.observePresence(character.id)
             .onStart {
                 presenceStore.refreshPresence(character.id)
