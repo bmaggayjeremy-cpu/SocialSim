@@ -26,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.model.EventInvitationCodec
 import com.socialsim.app.data.repository.DirectMessageItem
 import com.socialsim.app.data.repository.DirectMessageReactionCodec
@@ -52,7 +51,8 @@ fun DirectMessageBubble(
     own: Boolean,
     allMessages: List<DirectMessageItem>,
     activeAccountId: String?,
-    onToggleReaction: (String, String) -> Unit
+    onToggleReaction: (String, String) -> Unit,
+    deliveryStatus: String? = null
 ) {
     val message = item.message
 
@@ -300,13 +300,43 @@ fun DirectMessageBubble(
                 }
             }
 
-            Text(
-                text = DateFormat.getTimeInstance(
-                    DateFormat.SHORT
-                ).format(Date(message.sentAt)),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = DateFormat.getTimeInstance(
+                        DateFormat.SHORT
+                    ).format(Date(message.sentAt)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                /*
+                 * The next MessagesScreen replacement supplies
+                 * Delivered or Seen based on the recipient's
+                 * existing lastReadAt value.
+                 *
+                 * Existing call sites remain compatible because
+                 * deliveryStatus is optional.
+                 */
+                if (own && !deliveryStatus.isNullOrBlank()) {
+                    Text(
+                        text = "· $deliveryStatus",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (
+                            deliveryStatus.equals(
+                                "Seen",
+                                ignoreCase = true
+                            )
+                        ) {
+                            DirectMessageSentBlue
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
         }
     }
 }
