@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ui.screens
 
 import android.net.Uri
@@ -62,7 +63,9 @@ import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ProfileAppearanceRepository
+import com.socialsim.app.data.repository.UnreadCountRepository
 import com.socialsim.app.ui.components.ProfilePicturePreview
+import com.socialsim.app.ui.components.UnreadCountBadge
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
@@ -122,6 +125,37 @@ fun ProfileScreen(
     val selectedAccount = selectableAccounts.firstOrNull {
         it.id == activeAccountId
     }
+
+    /*
+     * Observe unread counts for every enabled Main and Alt account.
+     *
+     * The repository filters out:
+     * - disabled accounts (isActive == false)
+     * - AI accounts
+     *
+     * Counts are independent per account, not tied to the
+     * currently selected activeAccountId.
+     */
+    val unreadCountRepository = remember(database, context) {
+        UnreadCountRepository(
+            database = database,
+            context = context.applicationContext
+        )
+    }
+
+    val accountUnreadCountsFlow = remember(
+        unreadCountRepository,
+        selectableAccounts
+    ) {
+        unreadCountRepository.observeUnreadCounts(
+            selectableAccounts
+        )
+    }
+
+    val accountUnreadCounts by accountUnreadCountsFlow
+        .collectAsStateWithLifecycle(
+            initialValue = emptyMap()
+        )
 
     val majorCharacters by database.characterDao()
         .getMajorCharacters()
@@ -444,6 +478,9 @@ fun ProfileScreen(
                         account = account,
                         selected = account.id == activeAccountId,
                         appearanceRepository = appearanceRepository,
+                        unreadCount = accountUnreadCounts[
+                            account.id
+                        ]?.totalCount ?: 0,
                         onClick = {
                             scope.launch {
                                 try {
@@ -502,6 +539,7 @@ fun ProfileScreen(
                             selected = false,
                             appearanceRepository = appearanceRepository,
                             readOnly = true,
+                            unreadCount = 0,
                             onClick = {}
                         )
                     }
@@ -695,9 +733,6 @@ private fun ProfilePostRow(
         Row(
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Uses the account's saved profileMediaId to display
-            // its actual local profile picture, with initials only
-            // as a fallback when no picture has been saved.
             SocialAvatar(
                 displayName = account.displayName,
                 accountId = account.id,
@@ -756,6 +791,7 @@ private fun SwitcherAccountRow(
     selected: Boolean,
     appearanceRepository: ProfileAppearanceRepository,
     readOnly: Boolean = false,
+    unreadCount: Int = 0,
     onClick: () -> Unit
 ) {
     val imagePath by produceState<String?>(
@@ -777,11 +813,18 @@ private fun SwitcherAccountRow(
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ProfilePicturePreview(
-            displayName = account.displayName,
-            imagePath = imagePath,
-            size = 48.dp
-        )
+        Box {
+            ProfilePicturePreview(
+                displayName = account.displayName,
+                imagePath = imagePath,
+                size = 48.dp
+            )
+
+            UnreadCountBadge(
+                count = unreadCount,
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
+        }
 
         Spacer(Modifier.width(12.dp))
 
