@@ -14,15 +14,28 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 
+data class ProfileBanner(
+    val localPath: String,
+    val mimeType: String,
+    val updatedAt: Long = 0L
+)
+
 class ProfileAppearanceRepository(
     context: Context,
     private val database: AppDatabase
 ) {
     private val appContext = context.applicationContext
+
     private val profileDirectory = File(
         appContext.filesDir,
         "roleplay_images/profile_pictures"
     )
+
+    private val bannerDirectory = File(
+        appContext.filesDir,
+        "roleplay_images/profile_banners"
+    )
+
     private val appearanceFile = File(
         appContext.filesDir,
         "roleplay_images/profile_appearance.json"
@@ -30,8 +43,13 @@ class ProfileAppearanceRepository(
 
     companion object {
         private const val MAX_PROFILE_IMAGE_BYTES = 20L * 1024L * 1024L
+        private const val MAX_BANNER_BYTES = 20L * 1024L * 1024L
         private val fileLock = Any()
     }
+
+    // -----------------------------------------------------
+    // EXISTING PROFILE PHOTO AND DESCRIPTION SUPPORT
+    // -----------------------------------------------------
 
     suspend fun saveAccountProfile(
         accountId: String,
@@ -50,11 +68,7 @@ class ProfileAppearanceRepository(
 
         val newMedia = photoUri?.let { uri ->
             withContext(Dispatchers.IO) {
-                copyProfileImage(
-                    uri = uri,
-                    ownerAccountId = accountId,
-                    ownerCharacterId = null
-                )
+                copyProfileImage(uri, accountId, null)
             }
         }
 
@@ -99,11 +113,7 @@ class ProfileAppearanceRepository(
 
         val newMedia = photoUri?.let { uri ->
             withContext(Dispatchers.IO) {
-                copyProfileImage(
-                    uri = uri,
-                    ownerAccountId = link.accountId,
-                    ownerCharacterId = characterId
-                )
+                copyProfileImage(uri, link.accountId, characterId)
             }
         }
 
@@ -152,9 +162,7 @@ class ProfileAppearanceRepository(
         return updatedCharacter
     }
 
-    suspend fun getAccountProfileImagePath(
-        accountId: String
-    ): String? {
+    suspend fun getAccountProfileImagePath(accountId: String): String? {
         val account = database.accountDao().getById(accountId)
             ?: return null
 
@@ -167,9 +175,7 @@ class ProfileAppearanceRepository(
         }
     }
 
-    suspend fun getCharacterProfileImagePath(
-        characterId: String
-    ): String? {
+    suspend fun getCharacterProfileImagePath(characterId: String): String? {
         val character = database.characterDao().getById(characterId)
             ?: return null
 
@@ -182,17 +188,216 @@ class ProfileAppearanceRepository(
         }
     }
 
-    suspend fun getAccountAppearanceDescription(
-        accountId: String
-    ): String {
+    suspend fun getAccountAppearanceDescription(accountId: String): String {
         return readAppearanceDescription("accounts", accountId)
     }
 
-    suspend fun getCharacterAppearanceDescription(
-        characterId: String
-    ): String {
+    suspend fun getCharacterAppearanceDescription(characterId: String): String {
         return readAppearanceDescription("characters", characterId)
     }
+
+    // -----------------------------------------------------
+    // PRIVATE LOCAL PROFILE BANNERS
+    // -----------------------------------------------------
+
+    /**
+     * Saves a custom image or GIF banner for a human account.
+     *
+     * Banner bytes are copied into private app storage. The JSON
+     * appearance file stores only the private local path and MIME
+     * type. No Room entity, DAO, or migration is changed.
+     */
+    suspend fun saveAccountBanner(
+        accountId: String,
+        bannerUri: Uri
+    ): ProfileBanner {
+        val account = database.accountDao().getById(accountId)
+            ?: throw IllegalArgumentException("The account could not be found.")
+
+        require(
+            account.accountType.equals("MAIN", true) ||
+                account.accountType.equals("ALT", true)
+        ) {
+            "Only Main and Alt profiles can use a custom banner."
+        }
+
+        val savedBanner = withContext(Dispatchers.IO) {
+            copyBanner(bannerUri)
+        }
+
+        try {
+            writeAppearanceEntry("accounts", accountId) { entry ->
+                entry.put("bannerPath", savedBanner.localPath)
+                entry.put("bannerMimeType", savedBanner.mimeType)
+                entry.put("bannerUpdatedAt", savedBanner.updatedAt)
+            }
+        } catch (exception: Exception) {
+            File(savedBanner.localPath).delete()
+            throw exception
+        }
+
+        return savedBanner
+    }
+
+    /**
+     * Returns a saved human-account banner only when its private
+     * local file still exists.
+     */
+    suspend fun getAccountBanner(accountId: String): ProfileBanner? {
+        return readBanner("accounts", accountId)
+    }
+
+    /**
+     * AI character banners are generated decoratively by the UI.
+     * This method remains available for reading any future locally
+     * saved character banner without changing the database schema.
+     */
+    suspend fun getCharacterBanner(characterId: String): ProfileBanner? {
+        return readBanner("characters", characterId)
+    }
+
+    /**
+     * Removes a human profile's custom banner while leaving its
+     * profile photo and appearance description untouched.
+     */
+    suspend fun removeAccountBanner(accountId: String) {
+        val oldBanner = readBanner("accounts", accountId)
+
+        writeAppearanceEntry("accounts", accountId) { entry ->
+            entry.remove("bannerPath")
+            entry.remove("bannerMimeType")
+            entry.remove("bannerUpdatedAt")
+        }
+
+        oldBanner?.let {
+            withContext(Dispatchers.IO) {
+                File(it.localPath).delete()
+            }
+        }
+    }
+
+    private suspend fun copyBanner(uri: Uri): ProfileBanner {
+        return withContext(Dispatchers.IO) {
+            val mimeType = appContext.contentResolver.getType(uri)
+                ?: "image/jpeg"
+
+            require(mimeType.startsWith("image/")) {
+                "Please choose an image or GIF for the banner."
+            }
+
+            if (!bannerDirectory.exists()) {
+                check(bannerDirectory.mkdirs()) {
+                    "SocialSim could not create its private banner folder."
+                }
+            }
+
+            val id = UUID.randomUUID().toString()
+            val extension = when (mimeType.lowercase()) {
+                "image/gif" -> "gif"
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                "image/jpeg", "image/jpg" -> "jpg"
+                else -> "image"
+            }
+
+            val destination = File(bannerDirectory, "$id.$extension")
+            val temporary = File(bannerDirectory, "$id.$extension.tmp")
+
+            try {
+                val input = appContext.contentResolver.openInputStream(uri)
+                    ?: throw IllegalArgumentException(
+                        "SocialSim could not read the selected banner."
+                    )
+
+                input.use { source ->
+                    FileOutputStream(temporary).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var totalBytes = 0L
+
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count == -1) break
+
+                            totalBytes += count
+
+                            require(totalBytes <= MAX_BANNER_BYTES) {
+                                "Profile banners must be 20 MB or smaller."
+                            }
+
+                            output.write(buffer, 0, count)
+                        }
+
+                        output.flush()
+                    }
+                }
+
+                check(temporary.exists() && temporary.length() > 0L) {
+                    "The selected banner is empty or could not be copied."
+                }
+
+                check(temporary.renameTo(destination)) {
+                    "SocialSim could not save the selected banner."
+                }
+
+                ProfileBanner(
+                    localPath = destination.absolutePath,
+                    mimeType = mimeType,
+                    updatedAt = System.currentTimeMillis()
+                )
+            } catch (exception: Exception) {
+                temporary.delete()
+                destination.delete()
+                throw exception
+            }
+        }
+    }
+
+    private suspend fun readBanner(
+        collection: String,
+        ownerId: String
+    ): ProfileBanner? {
+        require(collection == "accounts" || collection == "characters")
+
+        return withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                try {
+                    if (!appearanceFile.exists()) {
+                        return@synchronized null
+                    }
+
+                    val root = JSONObject(
+                        appearanceFile.readText(Charsets.UTF_8)
+                    )
+
+                    val entry = root.optJSONObject(collection)
+                        ?.optJSONObject(ownerId)
+                        ?: return@synchronized null
+
+                    val path = entry.optString("bannerPath")
+                        .takeIf { it.isNotBlank() }
+                        ?: return@synchronized null
+
+                    val existingPath = existingLocalPath(path)
+                        ?: return@synchronized null
+
+                    ProfileBanner(
+                        localPath = existingPath,
+                        mimeType = entry.optString(
+                            "bannerMimeType",
+                            "image/jpeg"
+                        ),
+                        updatedAt = entry.optLong("bannerUpdatedAt", 0L)
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------
+    // PRIVATE PROFILE IMAGE STORAGE
+    // -----------------------------------------------------
 
     private fun copyProfileImage(
         uri: Uri,
@@ -268,9 +473,7 @@ class ProfileAppearanceRepository(
         }
     }
 
-    private fun existingLocalPath(
-        storedLocation: String
-    ): String? {
+    private fun existingLocalPath(storedLocation: String): String? {
         return try {
             val file = File(storedLocation)
             if (file.isFile && file.exists()) {
@@ -283,6 +486,41 @@ class ProfileAppearanceRepository(
         }
     }
 
+    // -----------------------------------------------------
+    // APPEARANCE JSON STORAGE
+    // -----------------------------------------------------
+
+    /**
+     * Updates only the requested JSON entry fields. Existing
+     * description, banner path, MIME type, and timestamps survive.
+     */
+    private suspend fun writeAppearanceEntry(
+        collection: String,
+        ownerId: String,
+        update: (JSONObject) -> Unit
+    ) {
+        require(collection == "accounts" || collection == "characters")
+
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                val root = readAppearanceRoot()
+                val entries = root.optJSONObject(collection) ?: JSONObject()
+                val entry = entries.optJSONObject(ownerId) ?: JSONObject()
+
+                update(entry)
+
+                if (entry.length() == 0) {
+                    entries.remove(ownerId)
+                } else {
+                    entries.put(ownerId, entry)
+                }
+
+                root.put(collection, entries)
+                writeAppearanceRoot(root)
+            }
+        }
+    }
+
     private suspend fun writeAppearanceDescription(
         collection: String,
         ownerId: String,
@@ -290,88 +528,16 @@ class ProfileAppearanceRepository(
     ) {
         require(collection == "accounts" || collection == "characters")
 
-        withContext(Dispatchers.IO) {
-            synchronized(fileLock) {
-                val parent = appearanceFile.parentFile
-                    ?: throw IllegalStateException(
-                        "The appearance-description folder is unavailable."
-                    )
-
-                if (!parent.exists()) {
-                    check(parent.mkdirs()) {
-                        "SocialSim could not create the appearance-description folder."
-                    }
-                }
-
-                val root = if (appearanceFile.exists()) {
-                    try {
-                        JSONObject(appearanceFile.readText(Charsets.UTF_8))
-                    } catch (exception: Exception) {
-                        throw IllegalStateException(
-                            "The saved appearance-description file could not be read safely.",
-                            exception
-                        )
-                    }
-                } else {
-                    JSONObject()
-                }
-
-                val entries = root.optJSONObject(collection) ?: JSONObject()
-
-                if (description.trim().isBlank()) {
-                    entries.remove(ownerId)
-                } else {
-                    entries.put(
-                        ownerId,
-                        JSONObject()
-                            .put("description", description.trim())
-                            .put("updatedAt", System.currentTimeMillis())
-                    )
-                }
-
-                root.put(collection, entries)
-
-                val temporary = File(
-                    parent,
-                    "${appearanceFile.name}.tmp"
+        writeAppearanceEntry(collection, ownerId) { entry ->
+            if (description.trim().isBlank()) {
+                entry.remove("description")
+                entry.remove("descriptionUpdatedAt")
+            } else {
+                entry.put("description", description.trim())
+                entry.put(
+                    "descriptionUpdatedAt",
+                    System.currentTimeMillis()
                 )
-
-                FileOutputStream(temporary).use { output ->
-                    output.write(
-                        root.toString(2).toByteArray(Charsets.UTF_8)
-                    )
-                    output.flush()
-                }
-
-                val backup = File(
-                    parent,
-                    "${appearanceFile.name}.previous"
-                )
-
-                if (backup.exists()) {
-                    check(backup.delete()) {
-                        "SocialSim could not prepare the appearance-description update."
-                    }
-                }
-
-                if (appearanceFile.exists()) {
-                    check(appearanceFile.renameTo(backup)) {
-                        temporary.delete()
-                        "SocialSim could not preserve the previous appearance descriptions."
-                    }
-                }
-
-                if (!temporary.renameTo(appearanceFile)) {
-                    if (backup.exists()) {
-                        backup.renameTo(appearanceFile)
-                    }
-                    temporary.delete()
-                    throw IllegalStateException(
-                        "SocialSim could not save the appearance description."
-                    )
-                }
-
-                backup.delete()
             }
         }
     }
@@ -382,11 +548,11 @@ class ProfileAppearanceRepository(
     ): String {
         return withContext(Dispatchers.IO) {
             synchronized(fileLock) {
-                if (!appearanceFile.exists()) {
-                    return@synchronized ""
-                }
-
                 try {
+                    if (!appearanceFile.exists()) {
+                        return@synchronized ""
+                    }
+
                     val root = JSONObject(
                         appearanceFile.readText(Charsets.UTF_8)
                     )
@@ -400,5 +566,73 @@ class ProfileAppearanceRepository(
                 }
             }
         }
+    }
+
+    private fun readAppearanceRoot(): JSONObject {
+        val parent = appearanceFile.parentFile
+            ?: throw IllegalStateException(
+                "The profile appearance folder is unavailable."
+            )
+
+        if (!parent.exists()) {
+            check(parent.mkdirs()) {
+                "SocialSim could not create its appearance folder."
+            }
+        }
+
+        if (!appearanceFile.exists()) {
+            return JSONObject()
+        }
+
+        return try {
+            JSONObject(appearanceFile.readText(Charsets.UTF_8))
+        } catch (exception: Exception) {
+            throw IllegalStateException(
+                "The saved profile appearance file could not be read safely.",
+                exception
+            )
+        }
+    }
+
+    private fun writeAppearanceRoot(root: JSONObject) {
+        val parent = appearanceFile.parentFile
+            ?: throw IllegalStateException(
+                "The profile appearance folder is unavailable."
+            )
+
+        val temporary = File(parent, "${appearanceFile.name}.tmp")
+        val backup = File(parent, "${appearanceFile.name}.previous")
+
+        FileOutputStream(temporary).use { output ->
+            output.write(root.toString(2).toByteArray(Charsets.UTF_8))
+            output.flush()
+        }
+
+        if (backup.exists()) {
+            check(backup.delete()) {
+                "SocialSim could not prepare the appearance update."
+            }
+        }
+
+        if (appearanceFile.exists()) {
+            check(appearanceFile.renameTo(backup)) {
+                temporary.delete()
+                "SocialSim could not preserve the previous appearance file."
+            }
+        }
+
+        if (!temporary.renameTo(appearanceFile)) {
+            if (backup.exists()) {
+                backup.renameTo(appearanceFile)
+            }
+
+            temporary.delete()
+
+            throw IllegalStateException(
+                "SocialSim could not save the profile appearance."
+            )
+        }
+
+        backup.delete()
     }
 }
