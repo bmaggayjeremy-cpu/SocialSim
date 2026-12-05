@@ -1,25 +1,41 @@
+
 package com.socialsim.app
 
 import android.app.Application
 import com.socialsim.app.ai.autonomy.AutonomyScheduler
+import com.socialsim.app.ai.presence.CharacterPresenceScheduler
 import com.socialsim.app.notifications.SocialNotificationManager
 
 /**
  * SocialSim application entry point.
  *
- * Starts background autonomy settings observation and
- * initializes notification channels.
+ * Initializes notification channels and starts the background
+ * schedulers for autonomous character activity and fictional
+ * character presence.
  */
 class SocialSimApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
 
+        // Initialize notification channels.
         SocialNotificationManager.initialize(
             applicationContext
         )
 
+        // Preserve the existing autonomy settings observer.
         AutonomyScheduler.startObserving(
+            applicationContext
+        )
+
+        // Start periodic fictional character presence updates.
+        CharacterPresenceScheduler.start(
+            applicationContext
+        )
+
+        // Refresh presence once after application startup instead
+        // of waiting for the first periodic WorkManager interval.
+        CharacterPresenceScheduler.scheduleImmediateRefresh(
             applicationContext
         )
     }
