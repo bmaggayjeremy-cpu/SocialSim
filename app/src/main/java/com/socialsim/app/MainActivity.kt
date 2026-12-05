@@ -1,10 +1,9 @@
-
 package com.socialsim.app
 
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +66,7 @@ import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
 import com.socialsim.app.ui.screens.AIModerationScreen
+import com.socialsim.app.ui.screens.AccountProfileScreen
 import com.socialsim.app.ui.screens.BackupRestoreScreen
 import com.socialsim.app.ui.screens.StorageManagementScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
@@ -186,12 +187,6 @@ private fun SocialSimApp(
         mutableStateOf<String?>(null)
     }
 
-    /**
-     * Seed the initial world once on app startup.
-     *
-     * The repository checks existing AI accounts and NPC characters
-     * before doing anything, so existing worlds are not duplicated.
-     */
     LaunchedEffect(onboardingRepository) {
         try {
             onboardingRepository.ensureStarterWorld()
@@ -202,12 +197,6 @@ private fun SocialSimApp(
         }
     }
 
-    /**
-     * A saved Main or Alt identity enters the app.
-     * A missing, deleted, inactive, or AI identity sees the gate.
-     *
-     * There is intentionally no automatic fallback login.
-     */
     if (activeAccount == null) {
         WelcomeScreen(
             accounts = allAccounts,
@@ -384,13 +373,88 @@ private fun SocialSimApp(
         mutableStateOf<String?>(null)
     }
 
+    // -----------------------------
+    // ACCOUNT PROFILE NAVIGATION
+    // -----------------------------
+
+    var showAccountProfile by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var profileAccountId by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
+    var profileScreenMode by rememberSaveable {
+        mutableStateOf("PROFILE")
+    }
+
+    val profileNavigationStack = remember {
+        mutableStateListOf<Pair<String, String>>()
+    }
+
+    fun openAccountProfile(accountId: String) {
+        if (accountId.isBlank()) return
+
+        if (showAccountProfile && profileAccountId != null) {
+            profileNavigationStack.add(
+                profileAccountId!! to profileScreenMode
+            )
+        } else {
+            profileNavigationStack.clear()
+        }
+
+        profileAccountId = accountId
+        profileScreenMode = "PROFILE"
+        showAccountProfile = true
+    }
+
+    fun openAccountConnections(
+        accountId: String,
+        mode: String
+    ) {
+        if (accountId.isBlank()) return
+
+        if (showAccountProfile && profileAccountId != null) {
+            profileNavigationStack.add(
+                profileAccountId!! to profileScreenMode
+            )
+        }
+
+        profileAccountId = accountId
+        profileScreenMode = mode.uppercase()
+        showAccountProfile = true
+    }
+
+    fun closeAccountProfile() {
+        if (profileNavigationStack.isNotEmpty()) {
+            val previous = profileNavigationStack.removeAt(
+                profileNavigationStack.lastIndex
+            )
+
+            profileAccountId = previous.first
+            profileScreenMode = previous.second
+        } else {
+            showAccountProfile = false
+            profileAccountId = null
+            profileScreenMode = "PROFILE"
+        }
+    }
+
+    BackHandler(
+        enabled = showAccountProfile
+    ) {
+        closeAccountProfile()
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
 
         floatingActionButton = {
             if (
                 selectedTab == SocialTab.MESSAGES &&
-                !showRoleplayScene
+                !showRoleplayScene &&
+                !showAccountProfile
             ) {
                 FloatingActionButton(
                     onClick = {
@@ -408,12 +472,17 @@ private fun SocialSimApp(
             ) {
                 SocialTab.entries.forEach { tab ->
                     NavigationBarItem(
-                        selected = selectedTab == tab,
+                        selected = selectedTab == tab &&
+                            !showAccountProfile,
                         onClick = {
                             selectedTab = tab
                             showRoleplayScene = false
                             showBackupRestore = false
                             showStorageManagement = false
+                            showAccountProfile = false
+                            profileAccountId = null
+                            profileScreenMode = "PROFILE"
+                            profileNavigationStack.clear()
 
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
@@ -450,6 +519,34 @@ private fun SocialSimApp(
             modifier = Modifier.padding(innerPadding)
         ) {
             when {
+                showAccountProfile && !profileAccountId.isNullOrBlank() -> {
+                    AccountProfileScreen(
+                        accountId = profileAccountId!!,
+                        activeIdentityStore = activeIdentityStore,
+                        followRepository = followRepository,
+                        postRepository = postRepository,
+                        screenMode = profileScreenMode,
+                        onBack = {
+                            closeAccountProfile()
+                        },
+                        onOpenProfile = { accountId ->
+                            openAccountProfile(accountId)
+                        },
+                        onShowConnections = { accountId, mode ->
+                            openAccountConnections(accountId, mode)
+                        },
+                        onMessageAccount = {
+                            // The next checkpoint connects this action
+                            // directly to the selected recipient's DM.
+                            showAccountProfile = false
+                            profileAccountId = null
+                            profileScreenMode = "PROFILE"
+                            profileNavigationStack.clear()
+                            selectedTab = SocialTab.MESSAGES
+                        }
+                    )
+                }
+
                 showStorageManagement -> {
                     StorageManagementScreen(
                         onBack = {
