@@ -1,3 +1,4 @@
+
 package com.socialsim.app.notifications
 
 import android.Manifest
@@ -12,12 +13,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.socialsim.app.MainActivity
+import com.socialsim.app.data.repository.SocialNotificationMuteStore
 
 /**
  * Central notification manager for SocialSim.
  *
  * The application context is initialized by SocialSimApplication.
  * All notification methods are safe to call when permission is denied.
+ *
+ * The in-app mute preference is checked before every system notification.
+ * Muting does not affect the in-app Notifications screen.
  */
 object SocialNotificationManager {
 
@@ -130,6 +135,12 @@ object SocialNotificationManager {
         body: String
     ) {
         val context = appContext ?: return
+
+        // Respect the user's in-app mute preference.
+        // The in-app notification feed remains available.
+        if (SocialNotificationMuteStore.isMuted(context)) {
+            return
+        }
 
         if (!hasNotificationPermission(context)) return
 
