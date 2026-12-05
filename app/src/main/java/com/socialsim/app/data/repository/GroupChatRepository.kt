@@ -24,13 +24,78 @@ class GroupChatRepository(
     private val participantDao = database.conversationParticipantDao()
     private val messageDao = database.directMessageDao()
 
+    /**
+     * Validates the identity creating or sending to a group.
+     *
+     * MAIN and ALT remain supported.
+     * AI accounts must be linked to an active Major Character.
+     * NPC and unlinked AI accounts cannot act as the active sender.
+     */
+    private suspend fun validateSenderIdentity(
+        senderAccountId: String
+    ): AccountEntity {
+
+        val sender = accountDao.getById(senderAccountId)
+            ?: throw IllegalArgumentException(
+                "Your active account could not be found."
+            )
+
+        require(sender.isActive) {
+            "Your active account is inactive."
+        }
+
+        when (sender.accountType.trim().uppercase()) {
+            "MAIN", "ALT" -> {
+                // Existing human identities remain supported.
+            }
+
+            "AI" -> {
+                val link = database.characterAccountLinkDao()
+                    .getByAccountId(sender.id)
+                    ?: throw IllegalArgumentException(
+                        "This AI account is not linked to a character."
+                    )
+
+                val character = database.characterDao()
+                    .getById(link.characterId)
+                    ?: throw IllegalArgumentException(
+                        "The linked character could not be found."
+                    )
+
+                require(character.isActive) {
+                    "This character is inactive and cannot send group messages."
+                }
+
+                require(character.isMajorCharacter) {
+                    "NPC accounts cannot be used as active group identities."
+                }
+            }
+
+            else -> {
+                throw IllegalArgumentException(
+                    "This account type cannot participate as the active sender."
+                )
+            }
+        }
+
+        return sender
+    }
+
     fun observeActiveAccounts(): Flow<List<AccountEntity>> {
         return accountDao.getActiveAccounts()
     }
 
+    /**
+     * Observes group conversations belonging to the supplied account.
+     */
     fun observeGroups(
         accountId: String
     ): Flow<List<ConversationEntity>> {
+
+        if (accountId.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+
         return combine(
             conversationDao.getAll(),
             participantDao.getForAccount(accountId)
@@ -52,9 +117,17 @@ class GroupChatRepository(
         }
     }
 
+    /**
+     * Observes messages and resolves each sender account.
+     */
     fun observeGroupMessages(
         conversationId: String
     ): Flow<List<GroupMessageItem>> {
+
+        if (conversationId.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+
         return combine(
             messageDao.getMessages(conversationId),
             accountDao.getAll()
@@ -76,9 +149,18 @@ class GroupChatRepository(
         }
     }
 
+    /**
+     * Observes all accounts participating in the selected group.
+     * Active AI NPC accounts may remain group participants.
+     */
     fun observeGroupParticipants(
         conversationId: String
     ): Flow<List<AccountEntity>> {
+
+        if (conversationId.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+
         return combine(
             participantDao.getParticipants(conversationId),
             accountDao.getAll()
@@ -94,6 +176,12 @@ class GroupChatRepository(
         }
     }
 
+    /**
+     * Creates a group chat as MAIN, ALT, or a verified active
+     * Major Character identity.
+     *
+     * Invited participants may be any active account, including AI NPCs.
+     */
     suspend fun createGroupChat(
         creatorAccountId: String,
         groupName: String,
@@ -106,23 +194,10 @@ class GroupChatRepository(
             "Enter a name for this group."
         }
 
-        val creator = accountDao.getById(creatorAccountId)
-            ?: throw IllegalArgumentException(
-                "Your active account could not be found."
-            )
-
-        require(creator.isActive) {
-            "Your active account is inactive."
-        }
-
-        require(
-            creator.accountType.trim().uppercase() in setOf("MAIN", "ALT")
-        ) {
-            "Only Main and Alt accounts can create group chats."
-        }
+        val creator = validateSenderIdentity(creatorAccountId)
 
         val participantIds = (
-            invitedAccountIds + creatorAccountId
+            invitedAccountIds + creator.id
         ).distinct()
 
         require(participantIds.size >= 3) {
@@ -130,6 +205,7 @@ class GroupChatRepository(
         }
 
         val participants = participantIds.map { accountId ->
+
             val account = accountDao.getById(accountId)
                 ?: throw IllegalArgumentException(
                     "One of the selected accounts no longer exists."
@@ -148,11 +224,13 @@ class GroupChatRepository(
         val conversation = ConversationEntity(
             title = cleanedName,
             conversationType = "GROUP",
-            createdByAccountId = creatorAccountId
+            createdByAccountId = creator.id
         )
 
         val savedParticipants = participants.map {
-            it.copy(conversationId = conversation.id)
+            it.copy(
+                conversationId = conversation.id
+            )
         }
 
         database.withTransaction {
@@ -163,6 +241,12 @@ class GroupChatRepository(
         return conversation.id
     }
 
+    /**
+     * Sends a group message using the selected active identity.
+     *
+     * The sender must be a group participant and must pass
+     * the Major Character identity validation when accountType is AI.
+     */
     suspend fun sendGroupMessage(
         conversationId: String,
         senderAccountId: String,
@@ -175,20 +259,7 @@ class GroupChatRepository(
             "A message cannot be empty."
         }
 
-        val sender = accountDao.getById(senderAccountId)
-            ?: throw IllegalArgumentException(
-                "Your sending account could not be found."
-            )
-
-        require(sender.isActive) {
-            "Your sending account is inactive."
-        }
-
-        require(
-            sender.accountType.trim().uppercase() in setOf("MAIN", "ALT")
-        ) {
-            "Only your active Main or Alt account can send messages."
-        }
+        val sender = validateSenderIdentity(senderAccountId)
 
         val conversation = conversationDao.getById(conversationId)
             ?: throw IllegalArgumentException(
@@ -210,17 +281,17 @@ class GroupChatRepository(
 
         require(
             participants.any {
-                it.accountId == senderAccountId
+                it.accountId == sender.id
             }
         ) {
-            "Your account is not a member of this group."
+            "Your active account is not a member of this group."
         }
 
         database.withTransaction {
             messageDao.insert(
                 DirectMessageEntity(
                     conversationId = conversationId,
-                    senderAccountId = senderAccountId,
+                    senderAccountId = sender.id,
                     content = cleanedContent,
                     messageType = "TEXT"
                 )
