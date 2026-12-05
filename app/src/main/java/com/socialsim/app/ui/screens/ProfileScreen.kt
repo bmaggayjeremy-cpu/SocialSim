@@ -695,8 +695,12 @@ private fun ProfilePostRow(
         Row(
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ProfilePicturePreview(
+            // Uses the account's saved profileMediaId to display
+            // its actual local profile picture, with initials only
+            // as a fallback when no picture has been saved.
+            SocialAvatar(
                 displayName = account.displayName,
+                accountId = account.id,
                 size = 42.dp
             )
 
