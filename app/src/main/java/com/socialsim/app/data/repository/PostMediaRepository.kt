@@ -1,4 +1,3 @@
-
 package com.socialsim.app.data.repository
 
 import android.content.Context
@@ -58,19 +57,52 @@ class PostMediaRepository(
             "The selected account is not active."
         }
 
-        require(
-            account.accountType.equals("MAIN", true) ||
-                account.accountType.equals("ALT", true)
-        ) {
-            "Only Main and Alt accounts can publish media posts."
-        }
+        val accountType = account.accountType
+            .trim()
+            .uppercase(Locale.ROOT)
 
-        if (characterId != null) {
-            database.characterDao()
-                .getById(characterId)
-                ?: throw IllegalArgumentException(
-                    "The selected character no longer exists."
+        val validatedCharacterId = when (accountType) {
+            "MAIN", "ALT" -> {
+                require(characterId == null) {
+                    "Main and Alt accounts cannot publish as another character."
+                }
+
+                null
+            }
+
+            "AI" -> {
+                val link = database.characterAccountLinkDao()
+                    .getByAccountId(accountId)
+                    ?: throw IllegalArgumentException(
+                        "This AI account is not linked to a character."
+                    )
+
+                require(characterId == link.characterId) {
+                    "The selected character does not belong to this AI account."
+                }
+
+                val character = database.characterDao()
+                    .getById(link.characterId)
+                    ?: throw IllegalArgumentException(
+                        "The linked character could not be found."
+                    )
+
+                require(character.isActive) {
+                    "This character is inactive and cannot publish posts."
+                }
+
+                require(character.isMajorCharacter) {
+                    "NPC accounts cannot publish through the user composer."
+                }
+
+                character.id
+            }
+
+            else -> {
+                throw IllegalArgumentException(
+                    "This account type cannot publish posts."
                 )
+            }
         }
 
         val mimeType =
@@ -120,7 +152,7 @@ class PostMediaRepository(
             val mediaReference = MediaReferenceEntity(
                 id = mediaId,
                 ownerAccountId = accountId,
-                ownerCharacterId = characterId,
+                ownerCharacterId = validatedCharacterId,
                 localUri = savedFile.absolutePath,
                 mimeType = mimeType,
                 mediaType = mediaType,
@@ -130,7 +162,7 @@ class PostMediaRepository(
             val post = PostEntity(
                 id = postId,
                 authorAccountId = accountId,
-                authorCharacterId = characterId,
+                authorCharacterId = validatedCharacterId,
                 content = caption.trim(),
                 postType = mediaType,
                 mediaReferenceId = mediaId,
