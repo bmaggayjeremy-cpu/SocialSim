@@ -572,9 +572,11 @@ private fun CommentRow(
             val replyName = reply.authorCharacter?.displayName
                 ?: reply.author?.displayName
                 ?: "Unknown account"
+
             val replyUsername = reply.authorCharacter?.username
                 ?: reply.author?.username
                 ?: "unknown"
+
             val replyAccountId = reply.author?.id
 
             Column(
@@ -605,4 +607,12 @@ private fun CommentRow(
             }
         }
     }
+}
+
+private fun formatRelativePostDate(timestamp: Long): String {
+    return DateUtils.getRelativeTimeSpanString(
+        timestamp,
+        System.currentTimeMillis(),
+        DateUtils.MINUTE_IN_MILLIS
+    ).toString()
 }
