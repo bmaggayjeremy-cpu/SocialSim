@@ -394,6 +394,11 @@ private fun SocialSimApp(
         mutableStateListOf<Pair<String, String>>()
     }
 
+    // Recipient selected from an account's Profile Message button.
+    var pendingMessageRecipientId by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
     fun openAccountProfile(accountId: String) {
         if (accountId.isBlank()) return
 
@@ -485,6 +490,10 @@ private fun SocialSimApp(
                             profileScreenMode = "PROFILE"
                             profileNavigationStack.clear()
 
+                            if (tab != SocialTab.MESSAGES) {
+                                pendingMessageRecipientId = null
+                            }
+
                             if (tab != SocialTab.MANAGE) {
                                 showCharacterCreator = false
                                 showAIModeration = false
@@ -536,12 +545,15 @@ private fun SocialSimApp(
                         onShowConnections = { accountId, mode ->
                             openAccountConnections(accountId, mode)
                         },
-                        onMessageAccount = {
-                            // Direct recipient routing is added in Checkpoint 2B.
+                        onMessageAccount = { recipientAccountId ->
+                            pendingMessageRecipientId = recipientAccountId
+
                             showAccountProfile = false
                             profileAccountId = null
                             profileScreenMode = "PROFILE"
                             profileNavigationStack.clear()
+
+                            showRoleplayScene = false
                             selectedTab = SocialTab.MESSAGES
                         }
                     )
@@ -600,7 +612,14 @@ private fun SocialSimApp(
                         SocialTab.MESSAGES -> MessagesScreen(
                             repository = directMessageRepository,
                             groupChatRepository = groupChatRepository,
-                            activeIdentityStore = activeIdentityStore
+                            activeIdentityStore = activeIdentityStore,
+                            initialRecipientAccountId = pendingMessageRecipientId,
+                            onRecipientHandled = {
+                                pendingMessageRecipientId = null
+                            },
+                            onOpenProfile = { accountId ->
+                                openAccountProfile(accountId)
+                            }
                         )
 
                         SocialTab.PROFILE -> ProfileScreen(
