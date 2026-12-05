@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.background
@@ -23,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,9 +41,13 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.PostEntity
+import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.ui.components.CharacterPresenceIndicator
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -67,6 +73,10 @@ fun AccountProfileScreen(
 
     val database = remember(context) {
         AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    val presenceStore = remember(context) {
+        CharacterPresenceStore(context.applicationContext)
     }
 
     val accounts by followRepository.allAccounts
@@ -122,16 +132,20 @@ fun AccountProfileScreen(
         mutableStateOf<CharacterEntity?>(null)
     }
 
-    LaunchedEffect(accountId) {
-        linkedCharacter = try {
-            val link = database.characterAccountLinkDao()
-                .getByAccountId(accountId)
+    LaunchedEffect(accountId, account?.accountType) {
+        linkedCharacter = null
 
-            link?.let {
-                database.characterDao().getById(it.characterId)
+        if (account?.accountType.equals("AI", ignoreCase = true)) {
+            linkedCharacter = try {
+                val link = database.characterAccountLinkDao()
+                    .getByAccountId(accountId)
+
+                link?.let {
+                    database.characterDao().getById(it.characterId)
+                }?.takeIf { it.isActive }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            null
         }
     }
 
@@ -257,6 +271,8 @@ fun AccountProfileScreen(
                     ) { connection ->
                         AccountConnectionRow(
                             account = connection,
+                            database = database,
+                            presenceStore = presenceStore,
                             onClick = {
                                 onOpenProfile(connection.id)
                             }
@@ -403,6 +419,12 @@ fun AccountProfileScreen(
                             style = MaterialTheme.typography.bodyMedium
                         )
 
+                        AccountPresenceLabel(
+                            account = account,
+                            database = database,
+                            presenceStore = presenceStore
+                        )
+
                         if (bio.isNotBlank()) {
                             Text(
                                 text = bio,
@@ -510,9 +532,64 @@ fun AccountProfileScreen(
     }
 }
 
+/**
+ * Displays presence only for a real linked AI account.
+ *
+ * MAIN and ALT accounts are deliberately excluded even if
+ * unexpected or stale link data exists for them.
+ */
+@Composable
+private fun AccountPresenceLabel(
+    account: AccountEntity,
+    database: AppDatabase,
+    presenceStore: CharacterPresenceStore
+) {
+    var presence by remember(account.id) {
+        mutableStateOf<CharacterPresence?>(null)
+    }
+
+    LaunchedEffect(account.id, account.accountType) {
+        presence = null
+
+        if (!account.accountType.equals("AI", ignoreCase = true)) {
+            return@LaunchedEffect
+        }
+
+        val linkedCharacterId = try {
+            val link = database.characterAccountLinkDao()
+                .getByAccountId(account.id)
+
+            link?.characterId?.takeIf { characterId ->
+                database.characterDao()
+                    .getById(characterId)
+                    ?.isActive == true
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (linkedCharacterId != null) {
+            presenceStore.observePresence(linkedCharacterId).collect {
+                presence = it
+            }
+        }
+    }
+
+    presence?.let {
+        CharacterPresenceIndicator(
+            presence = it,
+            showLabel = true,
+            indicatorSize = 10.dp,
+            modifier = Modifier.padding(top = 5.dp)
+        )
+    }
+}
+
 @Composable
 private fun AccountConnectionRow(
     account: AccountEntity,
+    database: AppDatabase,
+    presenceStore: CharacterPresenceStore,
     onClick: () -> Unit
 ) {
     Row(
@@ -544,6 +621,12 @@ private fun AccountConnectionRow(
                 text = "@${account.username}",
                 color = AccountProfileMuted,
                 style = MaterialTheme.typography.bodySmall
+            )
+
+            AccountPresenceLabel(
+                account = account,
+                database = database,
+                presenceStore = presenceStore
             )
 
             if (account.bio.isNotBlank()) {
