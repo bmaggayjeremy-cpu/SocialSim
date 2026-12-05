@@ -1,18 +1,19 @@
 package com.socialsim.app.ui.screens
 
 import android.text.format.DateUtils
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,19 +38,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.graphics.BitmapFactory
 import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import java.util.Date
 
 @Composable
 fun HomeScreen(
     postRepository: PostRepository,
-    activeIdentityStore: ActiveIdentityStore
+    activeIdentityStore: ActiveIdentityStore,
+    onOpenProfile: (String) -> Unit
 ) {
     val feedPosts by postRepository.publicTimeline
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -116,7 +116,8 @@ fun HomeScreen(
                 FeedPostCard(
                     feedPost = feedPost,
                     postRepository = postRepository,
-                    selectedAccountId = selectedAccountId
+                    selectedAccountId = selectedAccountId,
+                    onOpenProfile = onOpenProfile
                 )
             }
         }
@@ -127,7 +128,8 @@ fun HomeScreen(
 private fun FeedPostCard(
     feedPost: FeedPost,
     postRepository: PostRepository,
-    selectedAccountId: String
+    selectedAccountId: String,
+    onOpenProfile: (String) -> Unit
 ) {
     val post = feedPost.post
 
@@ -140,8 +142,13 @@ private fun FeedPostCard(
         ?: "unknown"
 
     val authorAccountId = feedPost.author?.id
-
     val authorCharacterId = feedPost.authorCharacter?.id
+
+    val openAuthorProfile = {
+        authorAccountId
+            ?.takeIf { it.isNotBlank() }
+            ?.let(onOpenProfile)
+    }
 
     val likedFlow = remember(post.id, selectedAccountId) {
         if (selectedAccountId.isBlank()) {
@@ -189,17 +196,29 @@ private fun FeedPostCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SocialAvatar(
-                displayName = displayName,
-                accountId = authorAccountId,
-                characterId = authorCharacterId,
-                size = 46.dp
-            )
+            Box(
+                modifier = Modifier.clickable(
+                    enabled = !authorAccountId.isNullOrBlank(),
+                    onClick = { openAuthorProfile() }
+                )
+            ) {
+                SocialAvatar(
+                    displayName = displayName,
+                    accountId = authorAccountId,
+                    characterId = authorCharacterId,
+                    size = 46.dp
+                )
+            }
 
             Spacer(modifier = Modifier.width(10.dp))
 
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        enabled = !authorAccountId.isNullOrBlank(),
+                        onClick = { openAuthorProfile() }
+                    ),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
@@ -300,7 +319,8 @@ private fun FeedPostCard(
             CommentSection(
                 parentPostId = post.id,
                 postRepository = postRepository,
-                selectedAccountId = selectedAccountId
+                selectedAccountId = selectedAccountId,
+                onOpenProfile = onOpenProfile
             )
         }
     }
@@ -315,7 +335,8 @@ private fun FeedPostCard(
 private fun CommentSection(
     parentPostId: String,
     postRepository: PostRepository,
-    selectedAccountId: String
+    selectedAccountId: String,
+    onOpenProfile: (String) -> Unit
 ) {
     val comments by postRepository.commentsForPost(parentPostId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -368,7 +389,8 @@ private fun CommentSection(
                         comment.authorCharacter?.displayName
                             ?: comment.author?.displayName
                             ?: "this comment"
-                }
+                },
+                onOpenProfile = onOpenProfile
             )
         }
 
@@ -466,7 +488,8 @@ private fun CommentSection(
 private fun CommentRow(
     comment: FeedComment,
     postRepository: PostRepository,
-    onReply: () -> Unit
+    onReply: () -> Unit,
+    onOpenProfile: (String) -> Unit
 ) {
     val replies by postRepository
         .commentsForPost(comment.post.id)
@@ -480,6 +503,14 @@ private fun CommentRow(
         ?: comment.author?.username
         ?: "unknown"
 
+    val authorAccountId = comment.author?.id
+
+    val openAuthorProfile = {
+        authorAccountId
+            ?.takeIf { it.isNotBlank() }
+            ?.let(onOpenProfile)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -489,16 +520,27 @@ private fun CommentRow(
         Row(
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SocialAvatar(
-                displayName = displayName,
-                accountId = comment.author?.id,
-                characterId = comment.authorCharacter?.id,
-                size = 34.dp
-            )
+            Box(
+                modifier = Modifier.clickable(
+                    enabled = !authorAccountId.isNullOrBlank(),
+                    onClick = { openAuthorProfile() }
+                )
+            ) {
+                SocialAvatar(
+                    displayName = displayName,
+                    accountId = authorAccountId,
+                    characterId = comment.authorCharacter?.id,
+                    size = 34.dp
+                )
+            }
 
             Spacer(modifier = Modifier.width(8.dp))
 
             Column(
+                modifier = Modifier.clickable(
+                    enabled = !authorAccountId.isNullOrBlank(),
+                    onClick = { openAuthorProfile() }
+                ),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
@@ -530,6 +572,10 @@ private fun CommentRow(
             val replyName = reply.authorCharacter?.displayName
                 ?: reply.author?.displayName
                 ?: "Unknown account"
+            val replyUsername = reply.authorCharacter?.username
+                ?: reply.author?.username
+                ?: "unknown"
+            val replyAccountId = reply.author?.id
 
             Column(
                 modifier = Modifier.padding(
@@ -539,7 +585,14 @@ private fun CommentRow(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = "↳ $replyName",
+                    text = "↳ $replyName · @$replyUsername",
+                    modifier = Modifier.clickable(
+                        enabled = !replyAccountId.isNullOrBlank()
+                    ) {
+                        replyAccountId
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let(onOpenProfile)
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -552,12 +605,4 @@ private fun CommentRow(
             }
         }
     }
-}
-
-private fun formatRelativePostDate(timestamp: Long): String {
-    return DateUtils.getRelativeTimeSpanString(
-        timestamp,
-        System.currentTimeMillis(),
-        DateUtils.MINUTE_IN_MILLIS
-    ).toString()
 }
