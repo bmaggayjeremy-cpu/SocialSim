@@ -12,14 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -81,9 +79,7 @@ fun MessagesScreen(
     onRecipientHandled: () -> Unit = {},
     onOpenProfile: (String) -> Unit = {}
 ) {
-    var selectedSection by remember {
-        mutableStateOf("DIRECT")
-    }
+    var selectedSection by remember { mutableStateOf("DIRECT") }
 
     LaunchedEffect(initialRecipientAccountId) {
         if (!initialRecipientAccountId.isNullOrBlank()) {
@@ -100,49 +96,37 @@ fun MessagesScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = 18.dp,
-                    vertical = 10.dp
-                ),
+                .padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             MessagesSectionTab(
                 title = "Messages",
                 selected = selectedSection == "DIRECT",
-                onClick = {
-                    selectedSection = "DIRECT"
-                }
+                onClick = { selectedSection = "DIRECT" }
             )
-
             MessagesSectionTab(
                 title = "Groups",
                 selected = selectedSection == "GROUPS",
-                onClick = {
-                    selectedSection = "GROUPS"
-                }
+                onClick = { selectedSection = "GROUPS" }
             )
         }
 
         MessagesHairline()
 
         when (selectedSection) {
-            "GROUPS" -> {
-                GroupChatScreen(
-                    repository = groupChatRepository,
-                    activeIdentityStore = activeIdentityStore
-                )
-            }
+            "GROUPS" -> GroupChatScreen(
+                repository = groupChatRepository,
+                activeIdentityStore = activeIdentityStore
+            )
 
-            else -> {
-                DirectMessagesContent(
-                    repository = repository,
-                    activeIdentityStore = activeIdentityStore,
-                    initialRecipientAccountId = initialRecipientAccountId,
-                    onRecipientHandled = onRecipientHandled,
-                    onOpenProfile = onOpenProfile
-                )
-            }
+            else -> DirectMessagesContent(
+                repository = repository,
+                activeIdentityStore = activeIdentityStore,
+                initialRecipientAccountId = initialRecipientAccountId,
+                onRecipientHandled = onRecipientHandled,
+                onOpenProfile = onOpenProfile
+            )
         }
     }
 }
@@ -156,26 +140,15 @@ private fun MessagesSectionTab(
     Column(
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(
-                horizontal = 2.dp,
-                vertical = 5.dp
-            ),
+            .padding(horizontal = 2.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
-            color = if (selected) {
-                Color.White
-            } else {
-                MessagesSecondaryText
-            },
+            color = if (selected) Color.White else MessagesSecondaryText,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = if (selected) {
-                FontWeight.Bold
-            } else {
-                FontWeight.Normal
-            }
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
         )
 
         Box(
@@ -183,22 +156,15 @@ private fun MessagesSectionTab(
                 .widthForMessagesTab()
                 .height(3.dp)
                 .background(
-                    color = if (selected) {
-                        MessagesAccentBlue
-                    } else {
-                        Color.Transparent
-                    },
+                    color = if (selected) MessagesAccentBlue else Color.Transparent,
                     shape = RoundedCornerShape(3.dp)
                 )
         )
     }
 }
 
-private fun Modifier.widthForMessagesTab(): Modifier {
-    return this.then(
-        Modifier.fillMaxWidth(1f)
-    )
-}
+private fun Modifier.widthForMessagesTab(): Modifier =
+    this.then(Modifier.fillMaxWidth(1f))
 
 @Composable
 private fun DirectMessagesContent(
@@ -214,19 +180,15 @@ private fun DirectMessagesContent(
     val database = remember(context) {
         AppDatabase.getDatabase(context.applicationContext)
     }
-
     val presenceStore = remember(context) {
         CharacterPresenceStore(context.applicationContext)
     }
-
     val typingStore = remember(context) {
         DirectMessageTypingStore(context.applicationContext)
     }
-
     val reactionRepository = remember(database) {
         DirectMessageReactionRepository(database)
     }
-
     val unreadCountRepository = remember(database, context) {
         UnreadCountRepository(
             database = database,
@@ -240,37 +202,21 @@ private fun DirectMessagesContent(
 
     val accounts by database.accountDao()
         .getAll()
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val characterLinks by database.characterAccountLinkDao()
         .observeAll()
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val characters by database.characterDao()
         .getAll()
-        .collectAsStateWithLifecycle(
-            initialValue = emptyList()
-        )
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    /*
-     * Only active Major Character accounts may be selected as
-     * AI sending identities. NPC accounts remain recipients only.
-     */
-    val majorCharacterAccountIds = remember(
-        characterLinks,
-        characters
-    ) {
-        val charactersById = characters.associateBy {
-            it.id
-        }
+    val majorCharacterAccountIds = remember(characterLinks, characters) {
+        val charactersById = characters.associateBy { it.id }
 
         characterLinks.mapNotNull { link ->
             val character = charactersById[link.characterId]
-
             if (
                 character != null &&
                 character.isActive &&
@@ -317,9 +263,7 @@ private fun DirectMessagesContent(
         unreadCountRepository
     ) {
         if (!selectedAccountId.isNullOrBlank()) {
-            unreadCountRepository.observeUnreadConversations(
-                selectedAccountId
-            )
+            unreadCountRepository.observeUnreadConversations(selectedAccountId)
         } else {
             flowOf(emptyList())
         }
@@ -335,50 +279,20 @@ private fun DirectMessagesContent(
         }
     }
 
-    var selectedConversationId by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var selectedRecipientId by remember {
-        mutableStateOf("")
-    }
-
-    var recipientMenuExpanded by remember {
-        mutableStateOf(false)
-    }
-
-    var showNewMessage by remember {
-        mutableStateOf(false)
-    }
-
-    var searchText by remember {
-        mutableStateOf("")
-    }
-
-    var messageText by remember {
-        mutableStateOf("")
-    }
-
-    var invitationActivity by remember {
-        mutableStateOf("")
-    }
-
-    var invitationLocation by remember {
-        mutableStateOf("")
-    }
-
-    var showInvitationForm by remember {
-        mutableStateOf(false)
-    }
-
-    var statusMessage by remember {
-        mutableStateOf("")
-    }
+    var selectedConversationId by remember { mutableStateOf<String?>(null) }
+    var selectedRecipientId by remember { mutableStateOf("") }
+    var recipientMenuExpanded by remember { mutableStateOf(false) }
+    var showNewMessage by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+    var messageText by remember { mutableStateOf("") }
+    var invitationActivity by remember { mutableStateOf("") }
+    var invitationLocation by remember { mutableStateOf("") }
+    var showInvitationForm by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf("") }
 
     val selectedConversation = conversations.firstOrNull {
         it.conversation.id == selectedConversationId
     }
-
     val otherAccount = selectedConversation?.otherAccount
 
     val isAIConversation = otherAccount
@@ -386,13 +300,7 @@ private fun DirectMessagesContent(
         ?.trim()
         ?.equals("AI", ignoreCase = true) == true
 
-    /*
-     * Observe messages only for the currently active identity.
-     */
-    val messagesFlow = remember(
-        selectedConversationId,
-        selectedAccountId
-    ) {
+    val messagesFlow = remember(selectedConversationId, selectedAccountId) {
         val conversationId = selectedConversationId
         val accountId = selectedAccountId
 
@@ -409,26 +317,16 @@ private fun DirectMessagesContent(
         }
     }
 
-    val messages by messagesFlow.collectAsState(
-        initial = emptyList()
-    )
+    val messages by messagesFlow.collectAsState(initial = emptyList())
 
     val displayMessages = remember(messages) {
         messages.filterNot {
-            it.message.messageType.equals(
-                "REACTION",
-                ignoreCase = true
-            )
+            it.message.messageType.equals("REACTION", ignoreCase = true)
         }
     }
 
-    /*
-     * Existing Room v4 participant records provide the recipient's
-     * lastReadAt timestamp. No new database field is required.
-     */
     val participantsFlow = remember(selectedConversationId) {
         val conversationId = selectedConversationId
-
         if (!conversationId.isNullOrBlank()) {
             database.conversationParticipantDao()
                 .getParticipants(conversationId)
@@ -437,26 +335,15 @@ private fun DirectMessagesContent(
         }
     }
 
-    val participants by participantsFlow.collectAsState(
-        initial = emptyList()
-    )
+    val participants by participantsFlow.collectAsState(initial = emptyList())
 
-    val recipientLastReadAt = remember(
-        participants,
-        selectedAccountId
-    ) {
+    val recipientLastReadAt = remember(participants, selectedAccountId) {
         participants.firstOrNull {
             it.accountId != selectedAccountId
         }?.lastReadAt
     }
 
-    /*
-     * Observe typing from the AI recipient in this conversation.
-     */
-    val typingFlow = remember(
-        selectedConversationId,
-        otherAccount?.id
-    ) {
+    val typingFlow = remember(selectedConversationId, otherAccount?.id) {
         val conversationId = selectedConversationId
         val recipientId = otherAccount?.id
 
@@ -473,13 +360,8 @@ private fun DirectMessagesContent(
         }
     }
 
-    val recipientIsTyping by typingFlow.collectAsState(
-        initial = false
-    )
+    val recipientIsTyping by typingFlow.collectAsState(initial = false)
 
-    /*
-     * Clear temporary screen state when the active identity changes.
-     */
     LaunchedEffect(selectedAccountId) {
         selectedConversationId = null
         selectedRecipientId = ""
@@ -492,13 +374,7 @@ private fun DirectMessagesContent(
         statusMessage = ""
     }
 
-    /*
-     * Mark the selected conversation read for this identity only.
-     */
-    LaunchedEffect(
-        selectedConversationId,
-        selectedAccountId
-    ) {
+    LaunchedEffect(selectedConversationId, selectedAccountId) {
         val conversationId = selectedConversationId
         val accountId = selectedAccountId
 
@@ -513,13 +389,7 @@ private fun DirectMessagesContent(
         }
     }
 
-    /*
-     * Open a conversation requested by a Profile Message action.
-     */
-    LaunchedEffect(
-        initialRecipientAccountId,
-        selectedAccountId
-    ) {
+    LaunchedEffect(initialRecipientAccountId, selectedAccountId) {
         val recipientId = initialRecipientAccountId
         val senderId = selectedAccountId
 
@@ -536,7 +406,6 @@ private fun DirectMessagesContent(
                     senderAccountId = senderId,
                     recipientAccountId = recipientId
                 )
-
             selectedRecipientId = recipientId
             showNewMessage = false
             messageText = ""
@@ -553,15 +422,11 @@ private fun DirectMessagesContent(
         }
     }
 
-    /*
-     * Inbox view.
-     */
     if (selectedConversationId == null) {
         val normalizedSearch = searchText.trim()
 
         val filteredConversations = conversations.filter { item ->
             val account = item.otherAccount
-
             normalizedSearch.isBlank() ||
                 account?.displayName.orEmpty().contains(
                     normalizedSearch,
@@ -577,23 +442,13 @@ private fun DirectMessagesContent(
                 )
         }
 
-        val suggestedAccounts = recipients
-            .filter { account ->
-                normalizedSearch.isBlank() ||
-                    account.displayName.contains(
-                        normalizedSearch,
-                        ignoreCase = true
-                    ) ||
-                    account.username.contains(
-                        normalizedSearch,
-                        ignoreCase = true
-                    )
-            }
-            .take(8)
+        val suggestedAccounts = recipients.filter { account ->
+            normalizedSearch.isBlank() ||
+                account.displayName.contains(normalizedSearch, ignoreCase = true) ||
+                account.username.contains(normalizedSearch, ignoreCase = true)
+        }.take(8)
 
-        Box(
-            modifier = Modifier.fillMaxSize()
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -611,9 +466,7 @@ private fun DirectMessagesContent(
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
-
                     Spacer(modifier = Modifier.height(4.dp))
-
                     Text(
                         text = activeAccount?.let {
                             "Sending as ${it.displayName}  @${it.username}"
@@ -626,9 +479,7 @@ private fun DirectMessagesContent(
                 item {
                     OutlinedTextField(
                         value = searchText,
-                        onValueChange = {
-                            searchText = it
-                        },
+                        onValueChange = { searchText = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(28.dp),
@@ -665,7 +516,6 @@ private fun DirectMessagesContent(
                             },
                             onOpenConversation = {
                                 val sender = activeAccount
-
                                 if (
                                     sender != null &&
                                     selectedRecipientId.isNotBlank()
@@ -677,13 +527,11 @@ private fun DirectMessagesContent(
                                                     senderAccountId = sender.id,
                                                     recipientAccountId = selectedRecipientId
                                                 )
-
                                             showNewMessage = false
                                             statusMessage = ""
                                         } catch (exception: Exception) {
-                                            statusMessage =
-                                                exception.message
-                                                    ?: "Could not open this conversation."
+                                            statusMessage = exception.message
+                                                ?: "Could not open this conversation."
                                         }
                                     }
                                 }
@@ -713,7 +561,6 @@ private fun DirectMessagesContent(
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold
                             )
-
                             Text(
                                 text = "Start a conversation",
                                 style = MaterialTheme.typography.bodySmall,
@@ -734,7 +581,6 @@ private fun DirectMessagesContent(
                                         },
                                         onChat = {
                                             val sender = activeAccount
-
                                             if (sender != null) {
                                                 scope.launch {
                                                     try {
@@ -743,7 +589,6 @@ private fun DirectMessagesContent(
                                                                 senderAccountId = sender.id,
                                                                 recipientAccountId = account.id
                                                             )
-
                                                         statusMessage = ""
                                                     } catch (exception: Exception) {
                                                         statusMessage =
@@ -791,17 +636,14 @@ private fun DirectMessagesContent(
                         key = { it.conversation.id }
                     ) { item ->
                         val account = item.otherAccount
-                        val unreadCount = unreadByConversation[
-                            item.conversation.id
-                        ] ?: 0
+                        val unreadCount =
+                            unreadByConversation[item.conversation.id] ?: 0
 
                         DirectConversationRow(
                             account = account,
                             unreadCount = unreadCount,
                             onOpenConversation = {
-                                selectedConversationId =
-                                    item.conversation.id
-
+                                selectedConversationId = item.conversation.id
                                 statusMessage = ""
                             },
                             onOpenProfile = {
@@ -810,7 +652,6 @@ private fun DirectMessagesContent(
                             database = database,
                             presenceStore = presenceStore
                         )
-
                         MessagesHairline()
                     }
                 }
@@ -835,10 +676,7 @@ private fun DirectMessagesContent(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(
-                        end = 20.dp,
-                        bottom = 20.dp
-                    ),
+                    .padding(end = 20.dp, bottom = 20.dp),
                 containerColor = MessagesAccentBlue,
                 contentColor = Color.White
             ) {
@@ -849,19 +687,11 @@ private fun DirectMessagesContent(
             }
         }
     } else {
-        /*
-         * Direct conversation view.
-         *
-         * This is a fixed-height layout. Only the message history
-         * scrolls; the composer remains at the bottom above the IME.
-         */
         val messageListState = rememberLazyListState()
 
         LaunchedEffect(displayMessages.size) {
             if (displayMessages.isNotEmpty()) {
-                messageListState.animateScrollToItem(
-                    displayMessages.lastIndex
-                )
+                messageListState.animateScrollToItem(displayMessages.lastIndex)
             }
         }
 
@@ -870,16 +700,10 @@ private fun DirectMessagesContent(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            /*
-             * Header: back arrow is separate from the profile click target.
-             */
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        horizontal = 10.dp,
-                        vertical = 8.dp
-                    ),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -900,15 +724,19 @@ private fun DirectMessagesContent(
                     )
                 }
 
-                SocialAvatar(
-                    displayName = otherAccount?.displayName
-                        ?: "Conversation",
-                    accountId = otherAccount?.id,
-                    size = 42.dp,
+                // SocialAvatar has no Modifier parameter.
+                // The clickable Box preserves profile navigation.
+                Box(
                     modifier = Modifier.clickable {
                         otherAccount?.id?.let(onOpenProfile)
                     }
-                )
+                ) {
+                    SocialAvatar(
+                        displayName = otherAccount?.displayName ?: "Conversation",
+                        accountId = otherAccount?.id,
+                        size = 42.dp
+                    )
+                }
 
                 Column(
                     modifier = Modifier
@@ -919,19 +747,15 @@ private fun DirectMessagesContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = otherAccount?.displayName
-                            ?: "Direct conversation",
+                        text = otherAccount?.displayName ?: "Direct conversation",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-
                     Text(
-                        text = otherAccount?.let {
-                            "@${it.username}"
-                        } ?: "",
+                        text = otherAccount?.let { "@${it.username}" } ?: "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MessagesSecondaryText,
                         maxLines = 1
@@ -950,9 +774,6 @@ private fun DirectMessagesContent(
 
             MessagesHairline()
 
-            /*
-             * Message history gets the available height.
-             */
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -979,9 +800,7 @@ private fun DirectMessagesContent(
                         key = { it.message.id }
                     ) { item ->
                         val message = item.message
-                        val currentDateKey = messageDateKey(
-                            message.sentAt
-                        )
+                        val currentDateKey = messageDateKey(message.sentAt)
 
                         if (currentDateKey != previousDateKey) {
                             DirectMessageDateSeparator(
@@ -1009,10 +828,7 @@ private fun DirectMessagesContent(
                                     .clickable {
                                         sender?.id?.let(onOpenProfile)
                                     }
-                                    .padding(
-                                        start = 4.dp,
-                                        bottom = 2.dp
-                                    ),
+                                    .padding(start = 4.dp, bottom = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MessagesSecondaryText
                             )
@@ -1038,9 +854,7 @@ private fun DirectMessagesContent(
                             activeAccountId = selectedAccountId,
                             deliveryStatus = deliveryStatus,
                             onToggleReaction = { targetMessageId, emoji ->
-                                val conversationId =
-                                    selectedConversationId
-
+                                val conversationId = selectedConversationId
                                 val accountId = selectedAccountId
 
                                 if (
@@ -1055,12 +869,10 @@ private fun DirectMessagesContent(
                                                 reactingAccountId = accountId,
                                                 emoji = emoji
                                             )
-
                                             statusMessage = ""
                                         } catch (exception: Exception) {
-                                            statusMessage =
-                                                exception.message
-                                                    ?: "Could not update this reaction."
+                                            statusMessage = exception.message
+                                                ?: "Could not update this reaction."
                                         }
                                     }
                                 }
@@ -1074,21 +886,15 @@ private fun DirectMessagesContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = 8.dp,
-                                    top = 5.dp,
-                                    bottom = 8.dp
-                                ),
+                                .padding(start = 8.dp, top = 5.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             Text(
-                                text = otherAccount?.displayName
-                                    ?: "Character",
+                                text = otherAccount?.displayName ?: "Character",
                                 color = MessagesSecondaryText,
                                 style = MaterialTheme.typography.labelMedium
                             )
-
                             Text(
                                 text = "Typing...",
                                 color = MessagesAccentBlue,
@@ -1100,18 +906,12 @@ private fun DirectMessagesContent(
                 }
             }
 
-            /*
-             * AI event invitations remain available.
-             */
             if (isAIConversation) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MessagesInputSurface)
-                        .padding(
-                            horizontal = 12.dp,
-                            vertical = 5.dp
-                        )
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
                     OutlinedButton(
                         onClick = {
@@ -1144,9 +944,7 @@ private fun DirectMessagesContent(
                                     statusMessage = ""
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = {
-                                    Text("Activity / scenario")
-                                },
+                                label = { Text("Activity / scenario") },
                                 placeholder = {
                                     Text("Example: Go on a cafe date")
                                 },
@@ -1161,9 +959,7 @@ private fun DirectMessagesContent(
                                     statusMessage = ""
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = {
-                                    Text("Location")
-                                },
+                                label = { Text("Location") },
                                 placeholder = {
                                     Text("Example: A cafe in the city")
                                 },
@@ -1173,8 +969,7 @@ private fun DirectMessagesContent(
                             Button(
                                 onClick = {
                                     val accountId = selectedAccountId
-                                    val conversationId =
-                                        selectedConversationId
+                                    val conversationId = selectedConversationId
 
                                     if (
                                         !accountId.isNullOrBlank() &&
@@ -1188,16 +983,13 @@ private fun DirectMessagesContent(
                                                     activityScenario = invitationActivity,
                                                     location = invitationLocation
                                                 )
-
                                                 invitationActivity = ""
                                                 invitationLocation = ""
                                                 showInvitationForm = false
-                                                statusMessage =
-                                                    "Event invitation sent."
+                                                statusMessage = "Event invitation sent."
                                             } catch (exception: Exception) {
-                                                statusMessage =
-                                                    exception.message
-                                                        ?: "Could not send this invitation."
+                                                statusMessage = exception.message
+                                                    ?: "Could not send this invitation."
                                             }
                                         }
                                     }
@@ -1214,26 +1006,14 @@ private fun DirectMessagesContent(
                 }
             }
 
-            /*
-             * Fixed composer.
-             *
-             * imePadding() on the screen root allows this row to move
-             * above the keyboard instead of floating in the middle.
-             */
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         MessagesInputSurface,
-                        RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp
-                        )
+                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
                     )
-                    .padding(
-                        horizontal = 12.dp,
-                        vertical = 8.dp
-                    ),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1244,9 +1024,7 @@ private fun DirectMessagesContent(
                         statusMessage = ""
                     },
                     modifier = Modifier.weight(1f),
-                    placeholder = {
-                        Text("Start a message")
-                    },
+                    placeholder = { Text("Start a message") },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp)
                 )
@@ -1269,13 +1047,11 @@ private fun DirectMessagesContent(
                                         senderAccountId = accountId,
                                         content = content
                                     )
-
                                     messageText = ""
                                     statusMessage = ""
                                 } catch (exception: Exception) {
-                                    statusMessage =
-                                        exception.message
-                                            ?: "Could not send this message."
+                                    statusMessage = exception.message
+                                        ?: "Could not send this message."
                                 }
                             }
                         }
@@ -1293,10 +1069,7 @@ private fun DirectMessagesContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MessagesInputSurface)
-                        .padding(
-                            horizontal = 14.dp,
-                            vertical = 5.dp
-                        ),
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -1318,9 +1091,7 @@ private fun NewDirectMessageCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MessagesInputSurface
-        ),
+        colors = CardDefaults.cardColors(containerColor = MessagesInputSurface),
         shape = RoundedCornerShape(18.dp)
     ) {
         Column(
@@ -1338,7 +1109,6 @@ private fun NewDirectMessageCard(
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
-
                 Text(
                     text = "Cancel",
                     modifier = Modifier.clickable(onClick = onCancel),
@@ -1358,7 +1128,6 @@ private fun NewDirectMessageCard(
                     val recipient = recipients.firstOrNull {
                         it.id == selectedRecipientId
                     }
-
                     Text(
                         recipient?.let {
                             "${it.displayName}  @${it.username}"
@@ -1377,7 +1146,6 @@ private fun NewDirectMessageCard(
                             text = {
                                 Column {
                                     Text(account.displayName)
-
                                     Text(
                                         "@${account.username} · ${account.accountType}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -1412,13 +1180,8 @@ private fun SuggestedAccountCard(
     enabled: Boolean
 ) {
     Card(
-        modifier = Modifier.size(
-            width = 150.dp,
-            height = 190.dp
-        ),
-        colors = CardDefaults.cardColors(
-            containerColor = MessagesInputSurface
-        ),
+        modifier = Modifier.size(width = 150.dp, height = 190.dp),
+        colors = CardDefaults.cardColors(containerColor = MessagesInputSurface),
         shape = RoundedCornerShape(18.dp)
     ) {
         Column(
@@ -1428,14 +1191,16 @@ private fun SuggestedAccountCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            SocialAvatar(
-                displayName = account.displayName,
-                accountId = account.id,
-                size = 58.dp,
-                modifier = Modifier.clickable(
-                    onClick = onOpenProfile
+            // SocialAvatar has no Modifier parameter; clickable Box handles taps.
+            Box(
+                modifier = Modifier.clickable(onClick = onOpenProfile)
+            ) {
+                SocialAvatar(
+                    displayName = account.displayName,
+                    accountId = account.id,
+                    size = 58.dp
                 )
-            )
+            }
 
             Text(
                 text = account.displayName,
@@ -1444,9 +1209,7 @@ private fun SuggestedAccountCard(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable(
-                    onClick = onOpenProfile
-                )
+                modifier = Modifier.clickable(onClick = onOpenProfile)
             )
 
             Text(
@@ -1487,14 +1250,16 @@ private fun DirectConversationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SocialAvatar(
-            displayName = account?.displayName ?: "Unknown account",
-            accountId = account?.id,
-            size = 50.dp,
-            modifier = Modifier.clickable(
-                onClick = onOpenProfile
+        // SocialAvatar has no Modifier parameter; clickable Box handles taps.
+        Box(
+            modifier = Modifier.clickable(onClick = onOpenProfile)
+        ) {
+            SocialAvatar(
+                displayName = account?.displayName ?: "Unknown account",
+                accountId = account?.id,
+                size = 50.dp
             )
-        )
+        }
 
         Column(
             modifier = Modifier
@@ -1512,9 +1277,7 @@ private fun DirectConversationRow(
             )
 
             Text(
-                text = account?.let {
-                    "@${it.username}"
-                } ?: "Account unavailable",
+                text = account?.let { "@${it.username}" } ?: "Account unavailable",
                 style = MaterialTheme.typography.bodySmall,
                 color = MessagesSecondaryText,
                 maxLines = 1
@@ -1536,14 +1299,6 @@ private fun DirectConversationRow(
     }
 }
 
-/**
- * Presence is restricted to accounts that:
- * 1. Have accountType AI.
- * 2. Have a character-account link.
- * 3. Link to an active character.
- *
- * MAIN and ALT accounts never enter the presence flow.
- */
 @Composable
 private fun AccountPresenceControls(
     account: AccountEntity,
@@ -1554,32 +1309,23 @@ private fun AccountPresenceControls(
     var linkedCharacterId by remember(account.id) {
         mutableStateOf<String?>(null)
     }
-
     var presence by remember(account.id) {
         mutableStateOf<CharacterPresence?>(null)
     }
-
     var wakeUpError by remember(account.id) {
         mutableStateOf<String?>(null)
     }
 
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(
-        account.id,
-        account.accountType,
-        account.isActive
-    ) {
+    LaunchedEffect(account.id, account.accountType, account.isActive) {
         linkedCharacterId = null
         presence = null
         wakeUpError = null
 
         if (
             !account.isActive ||
-            !account.accountType.trim().equals(
-                "AI",
-                ignoreCase = true
-            )
+            !account.accountType.trim().equals("AI", ignoreCase = true)
         ) {
             return@LaunchedEffect
         }
@@ -1587,14 +1333,10 @@ private fun AccountPresenceControls(
         val characterId = try {
             val link = database.characterAccountLinkDao()
                 .getByAccountId(account.id)
-
             val character = link?.let {
                 database.characterDao().getById(it.characterId)
             }
-
-            character?.takeIf {
-                it.isActive
-            }?.id
+            character?.takeIf { it.isActive }?.id
         } catch (_: Exception) {
             null
         }
