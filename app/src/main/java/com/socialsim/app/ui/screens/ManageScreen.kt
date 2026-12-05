@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ui.screens
 
 import android.content.Intent
@@ -37,6 +38,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.socialsim.app.ai.autonomy.AutonomyWorker
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.model.ModelFileInfo
 import com.socialsim.app.ai.model.ModelFileValidator
@@ -55,12 +62,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val MANUAL_AUTONOMY_WORK_NAME =
+    "socialsim_manual_autonomy_cycle"
+
 @Composable
 fun ManageScreen(
     onOpenCharacterCreator: (String?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val workManager = remember(context) {
+        WorkManager.getInstance(context)
+    }
 
     var showMemoryManagement by rememberSaveable {
         mutableStateOf(false)
@@ -76,6 +90,15 @@ fun ManageScreen(
 
     var showResetResult by rememberSaveable {
         mutableStateOf(false)
+    }
+
+    // Manual autonomy cycle feedback.
+    var manualCycleRunning by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var manualCycleMessage by rememberSaveable {
+        mutableStateOf("No manual cycle has been run yet.")
     }
 
     val assignmentStore = remember(context) {
@@ -118,7 +141,7 @@ fun ManageScreen(
     )
 
     // This is shared by the actual app and background model swappers.
-    // ManageScreen no longer creates an unrelated idle model swapper.
+    // ManageScreen does not create an unrelated idle model swapper.
     val runtimeStatus by LlamaRuntimeStatusHub.status.collectAsState()
 
     val localDreamStatus by localDream.status.collectAsState()
@@ -146,6 +169,153 @@ fun ManageScreen(
             assignments.containsKey(role) &&
                 validationResults[role]?.isValidGguf == true
         }
+
+    /*
+     * Observe the unique manual worker while it is queued or running.
+     * WorkManager's output data supplies the final action counts.
+     */
+    LaunchedEffect(manualCycleRunning) {
+
+        if (!manualCycleRunning) {
+            return@LaunchedEffect
+        }
+
+        while (manualCycleRunning) {
+
+            try {
+
+                val workInfos = withContext(Dispatchers.IO) {
+                    workManager
+                        .getWorkInfosForUniqueWork(
+                            MANUAL_AUTONOMY_WORK_NAME
+                        )
+                        .get()
+                }
+
+                val workInfo = workInfos.firstOrNull()
+
+                if (workInfo == null) {
+                    manualCycleMessage =
+                        "Waiting for the manual autonomy cycle to start."
+
+                } else {
+
+                    when (workInfo.state) {
+
+                        WorkInfo.State.ENQUEUED -> {
+                            manualCycleMessage =
+                                "Queued — waiting for the autonomy worker."
+                        }
+
+                        WorkInfo.State.BLOCKED -> {
+                            manualCycleMessage =
+                                "Waiting for another WorkManager task to finish."
+                        }
+
+                        WorkInfo.State.RUNNING -> {
+                            manualCycleMessage =
+                                "Running — characters are processing their autonomous activities and messages."
+                        }
+
+                        WorkInfo.State.SUCCEEDED -> {
+
+                            val output = workInfo.outputData
+
+                            val autonomyEnabled =
+                                output.getBoolean(
+                                    "autonomy_enabled",
+                                    true
+                                )
+
+                            val actionsAttempted =
+                                output.getInt(
+                                    "actions_attempted",
+                                    0
+                                )
+
+                            val actionsSucceeded =
+                                output.getInt(
+                                    "actions_succeeded",
+                                    0
+                                )
+
+                            val repliesSaved =
+                                output.getInt(
+                                    "dm_replies_saved",
+                                    0
+                                )
+
+                            val dmReactionsSaved =
+                                output.getInt(
+                                    "dm_reactions_saved",
+                                    0
+                                )
+
+                            val mediaReactionsSaved =
+                                output.getInt(
+                                    "media_reactions_saved",
+                                    0
+                                )
+
+                            manualCycleMessage =
+                                if (!autonomyEnabled) {
+                                    "Cycle stopped because Global Autonomy was disabled. No scheduled checkpoint was advanced."
+                                } else {
+                                    buildString {
+                                        appendLine("Manual cycle completed.")
+                                        appendLine(
+                                            "Actions attempted: $actionsAttempted"
+                                        )
+                                        appendLine(
+                                            "Actions succeeded: $actionsSucceeded"
+                                        )
+                                        appendLine(
+                                            "DM replies saved: $repliesSaved"
+                                        )
+                                        appendLine(
+                                            "DM reactions saved: $dmReactionsSaved"
+                                        )
+                                        append(
+                                            "Media reactions saved: $mediaReactionsSaved"
+                                        )
+                                    }
+                                }
+
+                            manualCycleRunning = false
+                        }
+
+                        WorkInfo.State.FAILED -> {
+
+                            manualCycleMessage =
+                                "The manual autonomy cycle failed. Please check the build/runtime logs before trying again."
+
+                            manualCycleRunning = false
+                        }
+
+                        WorkInfo.State.CANCELLED -> {
+
+                            manualCycleMessage =
+                                "The manual autonomy cycle was cancelled."
+
+                            manualCycleRunning = false
+                        }
+                    }
+                }
+
+            } catch (exception: Exception) {
+
+                manualCycleMessage =
+                    exception.message
+                        ?: "Could not read the manual autonomy cycle status."
+
+                manualCycleRunning = false
+            }
+
+            if (manualCycleRunning) {
+                delay(750L)
+            }
+        }
+    }
 
     val documentPicker =
         rememberLauncherForActivityResult(
@@ -225,7 +395,7 @@ fun ManageScreen(
 
                 updatedResults[role] = info
 
-            } catch (exception: Exception) {
+            } catch (_: Exception) {
                 // An inaccessible or invalid file cannot unlock autonomy.
             }
         }
@@ -577,6 +747,108 @@ fun ManageScreen(
                     if (!allRequiredModelsReady && !autonomySettings.isEnabled) {
                         Text(
                             text = "Global Autonomy stays locked until all three required GGUF files are validated.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    // -------------------------------------------------
+                    // MANUAL AUTONOMY CYCLE
+                    // -------------------------------------------------
+
+                    Text(
+                        text = "Manual autonomy cycle",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    Text(
+                        text = "Run one immediate autonomy cycle using the configured maximum actions. This does not advance the scheduled offline catch-up checkpoint.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    Button(
+                        onClick = {
+                            if (
+                                manualCycleRunning ||
+                                !autonomySettings.isEnabled ||
+                                !allRequiredModelsReady
+                            ) {
+                                return@Button
+                            }
+
+                            manualCycleMessage =
+                                "Submitting your manual autonomy cycle..."
+
+                            val request =
+                                OneTimeWorkRequestBuilder<AutonomyWorker>()
+                                    .setInputData(
+                                        workDataOf(
+                                            AutonomyWorker.INPUT_MANUAL_CYCLE to true
+                                        )
+                                    )
+                                    .addTag(MANUAL_AUTONOMY_WORK_NAME)
+                                    .build()
+
+                            try {
+
+                                workManager.enqueueUniqueWork(
+                                    MANUAL_AUTONOMY_WORK_NAME,
+                                    ExistingWorkPolicy.KEEP,
+                                    request
+                                )
+
+                                manualCycleRunning = true
+
+                                manualCycleMessage =
+                                    "Queued — waiting for the autonomy worker."
+
+                            } catch (exception: Exception) {
+
+                                manualCycleRunning = false
+
+                                manualCycleMessage =
+                                    exception.message
+                                        ?: "Could not queue the manual autonomy cycle."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled =
+                            autonomySettings.isEnabled &&
+                                allRequiredModelsReady &&
+                                !manualCycleRunning
+                    ) {
+                        Text(
+                            if (manualCycleRunning) {
+                                "Autonomy Cycle Running..."
+                            } else {
+                                "Run Autonomy Cycle Now"
+                            }
+                        )
+                    }
+
+                    if (manualCycleRunning) {
+                        CircularProgressIndicator()
+                    }
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = manualCycleMessage,
+                            modifier = Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    if (!autonomySettings.isEnabled) {
+                        Text(
+                            text = "Enable Global Autonomy before starting a manual cycle.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (!allRequiredModelsReady) {
+                        Text(
+                            text = "The manual cycle is locked until all three required GGUF files are validated.",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -1008,4 +1280,4 @@ private fun CharacterAutonomyControl(
             }
         )
     }
-} 
+}
