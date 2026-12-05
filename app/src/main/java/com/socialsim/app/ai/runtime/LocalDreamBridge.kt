@@ -2,12 +2,14 @@
 package com.socialsim.app.ai.runtime
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,7 +30,6 @@ class LocalDreamBridge {
 
         private const val CONNECT_TIMEOUT = 5000
         private const val HEALTH_READ_TIMEOUT = 5000
-
         private const val GENERATION_READ_TIMEOUT = 0
 
         private const val HEALTH_PROMPT =
@@ -42,15 +43,12 @@ class LocalDreamBridge {
         mutableStatus.asStateFlow()
 
     /**
-     * Checks whether Local Dream's actual model backend is responding.
+     * Checks Local Dream using POST /tokenize.
      *
-     * Local Dream starts its HTTP backend after a model has been
-     * selected. The documented POST /tokenize endpoint is used
-     * instead of relying on an undocumented health endpoint.
-     *
-     * Both loopback addresses are attempted:
-     * 1. 127.0.0.1
-     * 2. localhost
+     * A successful HTTP response is sufficient to establish
+     * that the Local Dream backend is reachable. The response
+     * body is deliberately not validated because Local Dream
+     * versions may return different token-information formats.
      */
     suspend fun checkHealth(): Boolean =
         withContext(Dispatchers.IO) {
@@ -77,7 +75,7 @@ class LocalDreamBridge {
                     connection.doOutput = true
                     connection.doInput = true
                     connection.useCaches = false
-                    connection.instanceFollowRedirects = false
+                    connection.instanceFollowRedirects = true
 
                     connection.setRequestProperty(
                         "Content-Type",
@@ -86,7 +84,7 @@ class LocalDreamBridge {
 
                     connection.setRequestProperty(
                         "Accept",
-                        "application/json"
+                        "application/json, text/plain, */*"
                     )
 
                     val body = JSONObject()
@@ -101,68 +99,31 @@ class LocalDreamBridge {
 
                     val responseCode = connection.responseCode
 
+                    if (responseCode in 200..299) {
+                        mutableStatus.value = LocalDreamStatus(
+                            isReady = true,
+                            message =
+                                "Connected / Ready — Local Dream responded successfully. " +
+                                    "Backend: $baseUrl"
+                        )
+
+                        return@withContext true
+                    }
+
                     val responseText =
-                        if (responseCode in 200..299) {
-                            connection.inputStream
-                                .bufferedReader()
-                                .use { it.readText() }
-                        } else {
-                            connection.errorStream
-                                ?.bufferedReader()
-                                ?.use { it.readText() }
-                                .orEmpty()
-                        }
+                        connection.errorStream
+                            ?.bufferedReader()
+                            ?.use { it.readText() }
+                            .orEmpty()
 
-                    if (responseCode !in 200..299) {
-                        throw IllegalStateException(
-                            "HTTP $responseCode from $baseUrl/tokenize" +
-                                if (responseText.isNotBlank()) {
-                                    ": ${responseText.take(300)}"
-                                } else {
-                                    ""
-                                }
-                        )
-                    }
-
-                    val json = try {
-                        JSONObject(responseText)
-                    } catch (exception: Exception) {
-                        throw IllegalStateException(
-                            "Local Dream returned invalid JSON from /tokenize.",
-                            exception
-                        )
-                    }
-
-                    if (
-                        !json.has("count") ||
-                        !json.has("max_length")
-                    ) {
-                        throw IllegalStateException(
-                            "Local Dream responded, but its /tokenize response " +
-                                "did not contain count and max_length."
-                        )
-                    }
-
-                    val tokenCount = json.optInt("count", -1)
-                    val maximumLength = json.optInt("max_length", -1)
-
-                    if (
-                        tokenCount < 0 ||
-                        maximumLength < 1
-                    ) {
-                        throw IllegalStateException(
-                            "Local Dream returned invalid token information."
-                        )
-                    }
-
-                    mutableStatus.value = LocalDreamStatus(
-                        isReady = true,
-                        message =
-                            "Local Dream is connected and responding. " +
-                                "Backend: $baseUrl"
+                    throw IllegalStateException(
+                        "HTTP $responseCode from $baseUrl/tokenize" +
+                            if (responseText.isNotBlank()) {
+                                ": ${responseText.take(300)}"
+                            } else {
+                                ""
+                            }
                     )
-
-                    return@withContext true
 
                 } catch (exception: Exception) {
 
@@ -198,11 +159,15 @@ class LocalDreamBridge {
         }
 
     /**
-     * Generates an image through Local Dream's documented
-     * Server-Sent Events generation endpoint.
+     * Generates an image through Local Dream's /generate endpoint.
      *
-     * The complete event stream is consumed until a complete
-     * image is returned or an error occurs.
+     * Supports:
+     * - Server-Sent Events containing JSON image data.
+     * - A normal JSON response containing image data.
+     * - Nested JSON image fields.
+     * - Direct encoded image responses.
+     * - Base64 PNG/JPEG/WebP data.
+     * - Raw RGB data when dimensions are supplied.
      */
     suspend fun generateImage(
         prompt: String,
@@ -233,11 +198,12 @@ class LocalDreamBridge {
             )
         }
 
-        val connection =
-            (URL("$PRIMARY_BASE_URL/generate").openConnection()
-                as HttpURLConnection)
+        var connection: HttpURLConnection? = null
 
         try {
+            connection =
+                (URL("$PRIMARY_BASE_URL/generate").openConnection()
+                    as HttpURLConnection)
 
             connection.requestMethod = "POST"
             connection.connectTimeout = CONNECT_TIMEOUT
@@ -245,6 +211,7 @@ class LocalDreamBridge {
             connection.doOutput = true
             connection.doInput = true
             connection.useCaches = false
+            connection.instanceFollowRedirects = true
 
             connection.setRequestProperty(
                 "Content-Type",
@@ -253,7 +220,7 @@ class LocalDreamBridge {
 
             connection.setRequestProperty(
                 "Accept",
-                "text/event-stream"
+                "text/event-stream, application/json, image/*, */*"
             )
 
             val request = JSONObject()
@@ -268,17 +235,16 @@ class LocalDreamBridge {
                 request.put("seed", seed)
             }
 
-            connection.outputStream.use {
-                it.write(
+            connection.outputStream.use { output ->
+                output.write(
                     request.toString().toByteArray(Charsets.UTF_8)
                 )
-                it.flush()
+                output.flush()
             }
 
             val responseCode = connection.responseCode
 
             if (responseCode !in 200..299) {
-
                 val errorMessage =
                     connection.errorStream
                         ?.bufferedReader()
@@ -290,93 +256,30 @@ class LocalDreamBridge {
                 )
             }
 
-            var completedBitmap: Bitmap? = null
+            val contentType =
+                connection.contentType.orEmpty().lowercase()
 
-            connection.inputStream.bufferedReader().use { reader ->
+            val responseBytes =
+                connection.inputStream.use { it.readBytes() }
 
-                while (true) {
-
-                    val line = reader.readLine() ?: break
-
-                    if (!line.startsWith("data:")) {
-                        continue
-                    }
-
-                    val data = line
-                        .substringAfter("data:")
-                        .trim()
-
-                    if (data.isEmpty()) {
-                        continue
-                    }
-
-                    val event = try {
-                        JSONObject(data)
-                    } catch (exception: Exception) {
-                        throw IllegalStateException(
-                            "Local Dream returned an invalid SSE event.",
-                            exception
-                        )
-                    }
-
-                    when (event.optString("type")) {
-
-                        "progress" -> {
-                            // Progress previews are disabled.
-                        }
-
-                        "error" -> {
-                            throw IllegalStateException(
-                                event.optString(
-                                    "message",
-                                    "Local Dream image generation failed."
-                                )
-                            )
-                        }
-
-                        "complete" -> {
-
-                            val imageData =
-                                event.optString("image")
-
-                            val width =
-                                event.optInt("width")
-
-                            val height =
-                                event.optInt("height")
-
-                            val channels =
-                                event.optInt("channels")
-
-                            if (
-                                imageData.isBlank() ||
-                                width < 1 ||
-                                height < 1 ||
-                                channels != 3
-                            ) {
-                                throw IllegalStateException(
-                                    "Local Dream returned invalid image information."
-                                )
-                            }
-
-                            completedBitmap = rawRgbToBitmap(
-                                base64Image = imageData,
-                                width = width,
-                                height = height
-                            )
-                        }
-                    }
-                }
+            if (responseBytes.isEmpty()) {
+                throw IllegalStateException(
+                    "Local Dream returned an empty image response."
+                )
             }
 
-            val bitmap = completedBitmap
-                ?: throw IllegalStateException(
-                    "Local Dream finished without returning an image."
-                )
+            val bitmap = if (contentType.startsWith("image/")) {
+                decodeEncodedImage(responseBytes)
+                    ?: throw IllegalStateException(
+                        "Local Dream returned an image response that Android could not decode."
+                    )
+            } else {
+                parseGenerationResponse(responseBytes)
+            }
 
             mutableStatus.value = LocalDreamStatus(
                 isReady = true,
-                message = "Local Dream is active and responding."
+                message = "Connected / Ready — Local Dream generated an image."
             )
 
             Result.success(bitmap)
@@ -392,15 +295,342 @@ class LocalDreamBridge {
             Result.failure(exception)
 
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
         }
     }
 
     /**
-     * Converts Local Dream's raw RGB byte array into an Android Bitmap.
+     * Parses either an SSE stream or a regular JSON response.
+     */
+    private fun parseGenerationResponse(
+        responseBytes: ByteArray
+    ): Bitmap {
+
+        val responseText =
+            responseBytes.toString(Charsets.UTF_8)
+                .removePrefix("\uFEFF")
+                .trim()
+
+        if (responseText.isBlank()) {
+            throw IllegalStateException(
+                "Local Dream returned an empty response."
+            )
+        }
+
+        // First try a regular JSON object.
+        if (responseText.startsWith("{")) {
+            try {
+                val json = JSONObject(responseText)
+                return bitmapFromJson(json)
+                    ?: throw IllegalStateException(
+                        "The JSON response did not contain a recognized image field."
+                    )
+            } catch (exception: IllegalStateException) {
+                throw exception
+            } catch (_: Exception) {
+                // It may be an SSE stream containing JSON data.
+            }
+        }
+
+        // Then parse Server-Sent Events.
+        var completedBitmap: Bitmap? = null
+
+        val dataLines = mutableListOf<String>()
+
+        fun processEvent() {
+            if (dataLines.isEmpty()) {
+                return
+            }
+
+            val eventData = dataLines.joinToString("\n").trim()
+            dataLines.clear()
+
+            if (eventData.isBlank()) {
+                return
+            }
+
+            val event = try {
+                JSONObject(eventData)
+            } catch (_: Exception) {
+                return
+            }
+
+            val eventType =
+                event.optString("type")
+                    .lowercase()
+
+            if (eventType == "error") {
+                throw IllegalStateException(
+                    findErrorMessage(event)
+                        ?: "Local Dream image generation failed."
+                )
+            }
+
+            val bitmap = bitmapFromJson(event)
+
+            if (bitmap != null) {
+                completedBitmap = bitmap
+            }
+        }
+
+        responseText.lineSequence().forEach { originalLine ->
+
+            val line = originalLine.trim()
+
+            if (line.isEmpty()) {
+                processEvent()
+                return@forEach
+            }
+
+            if (line.startsWith("data:")) {
+                dataLines.add(
+                    line.substringAfter("data:").trim()
+                )
+            } else if (
+                line.startsWith("{") &&
+                dataLines.isEmpty()
+            ) {
+                // Also tolerate servers that send JSON lines
+                // without the normal SSE "data:" prefix.
+                dataLines.add(line)
+                processEvent()
+            }
+        }
+
+        processEvent()
+
+        return completedBitmap
+            ?: throw IllegalStateException(
+                "Local Dream finished without returning a recognizable image. " +
+                    "The response format may be unsupported."
+            )
+    }
+
+    /**
+     * Finds image data in common Local Dream response formats.
+     */
+    private fun bitmapFromJson(
+        json: JSONObject
+    ): Bitmap? {
+
+        val directImageKeys = listOf(
+            "image",
+            "image_base64",
+            "image_data",
+            "b64_json",
+            "base64",
+            "output_image"
+        )
+
+        for (key in directImageKeys) {
+            val value = json.opt(key)
+
+            if (value is String && value.isNotBlank()) {
+                val decoded = decodeImageString(
+                    imageData = value,
+                    width = readDimension(
+                        json,
+                        "width",
+                        "image_width"
+                    ),
+                    height = readDimension(
+                        json,
+                        "height",
+                        "image_height"
+                    ),
+                    channels = readDimension(
+                        json,
+                        "channels",
+                        "channel_count"
+                    )
+                )
+
+                if (decoded != null) {
+                    return decoded
+                }
+            }
+
+            if (value is JSONObject) {
+                val nested = bitmapFromJson(value)
+                if (nested != null) {
+                    return nested
+                }
+            }
+
+            if (value is JSONArray) {
+                val nested = bitmapFromJsonArray(value)
+                if (nested != null) {
+                    return nested
+                }
+            }
+        }
+
+        // Some responses place the image under data, result,
+        // output, or images instead of a direct image key.
+        val nestedKeys = listOf(
+            "data",
+            "result",
+            "output",
+            "images",
+            "artifacts"
+        )
+
+        for (key in nestedKeys) {
+            when (val value = json.opt(key)) {
+                is JSONObject -> {
+                    val nested = bitmapFromJson(value)
+                    if (nested != null) {
+                        return nested
+                    }
+                }
+
+                is JSONArray -> {
+                    val nested = bitmapFromJsonArray(value)
+                    if (nested != null) {
+                        return nested
+                    }
+                }
+
+                is String -> {
+                    if (key == "data" && value.isNotBlank()) {
+                        val decoded = decodeImageString(
+                            imageData = value,
+                            width = readDimension(
+                                json,
+                                "width",
+                                "image_width"
+                            ),
+                            height = readDimension(
+                                json,
+                                "height",
+                                "image_height"
+                            ),
+                            channels = readDimension(
+                                json,
+                                "channels",
+                                "channel_count"
+                            )
+                        )
+
+                        if (decoded != null) {
+                            return decoded
+                        }
+                    }
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun bitmapFromJsonArray(
+        array: JSONArray
+    ): Bitmap? {
+        for (index in 0 until array.length()) {
+            when (val item = array.opt(index)) {
+                is JSONObject -> {
+                    val bitmap = bitmapFromJson(item)
+                    if (bitmap != null) {
+                        return bitmap
+                    }
+                }
+
+                is String -> {
+                    val bitmap = decodeImageString(
+                        imageData = item
+                    )
+                    if (bitmap != null) {
+                        return bitmap
+                    }
+                }
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Decodes a Base64 image string.
+     *
+     * Normal encoded image formats are attempted first.
+     * Raw RGB is used as a fallback when dimensions are present.
+     */
+    private fun decodeImageString(
+        imageData: String,
+        width: Int = 0,
+        height: Int = 0,
+        channels: Int = 0
+    ): Bitmap? {
+
+        val cleanedData = imageData
+            .trim()
+            .let { value ->
+                if (value.startsWith("data:") && value.contains(",")) {
+                    value.substringAfter(",")
+                } else {
+                    value
+                }
+            }
+
+        val decodedBytes = try {
+            Base64.decode(
+                cleanedData,
+                Base64.DEFAULT
+            )
+        } catch (_: Exception) {
+            return null
+        }
+
+        if (decodedBytes.isEmpty()) {
+            return null
+        }
+
+        decodeEncodedImage(decodedBytes)?.let {
+            return it
+        }
+
+        if (
+            width > 0 &&
+            height > 0 &&
+            (channels == 0 || channels == 3)
+        ) {
+            return try {
+                rawRgbToBitmap(
+                    rgbBytes = decodedBytes,
+                    width = width,
+                    height = height
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Decodes PNG, JPEG, WebP, or another Android-supported
+     * encoded image format.
+     */
+    private fun decodeEncodedImage(
+        imageBytes: ByteArray
+    ): Bitmap? {
+        return try {
+            BitmapFactory.decodeByteArray(
+                imageBytes,
+                0,
+                imageBytes.size
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Converts raw RGB bytes into an Android Bitmap.
      */
     private fun rawRgbToBitmap(
-        base64Image: String,
+        rgbBytes: ByteArray,
         width: Int,
         height: Int
     ): Bitmap {
@@ -409,7 +639,7 @@ class LocalDreamBridge {
             width in 1..4096 &&
                 height in 1..4096
         ) {
-            "Generated image dimensions are too large."
+            "Generated image dimensions are invalid or too large."
         }
 
         val expectedBytes =
@@ -418,9 +648,6 @@ class LocalDreamBridge {
         require(expectedBytes <= Int.MAX_VALUE) {
             "Generated image is too large to process."
         }
-
-        val rgbBytes =
-            Base64.decode(base64Image, Base64.DEFAULT)
 
         require(rgbBytes.size.toLong() == expectedBytes) {
             "Local Dream returned an incomplete RGB image."
@@ -464,4 +691,55 @@ class LocalDreamBridge {
             )
         }
     }
+
+    private fun readDimension(
+        json: JSONObject,
+        vararg keys: String
+    ): Int {
+        for (key in keys) {
+            val value = json.opt(key)
+
+            val number = when (value) {
+                is Number -> value.toInt()
+                is String -> value.toIntOrNull()
+                else -> null
+            }
+
+            if (number != null && number > 0) {
+                return number
+            }
+        }
+
+        return 0
+    }
+
+    private fun findErrorMessage(
+        json: JSONObject
+    ): String? {
+
+        val keys = listOf(
+            "message",
+            "error",
+            "detail",
+            "description"
+        )
+
+        for (key in keys) {
+            val value = json.opt(key)
+
+            if (value is String && value.isNotBlank()) {
+                return value
+            }
+
+            if (value is JSONObject) {
+                val nested = findErrorMessage(value)
+                if (nested != null) {
+                    return nested
+                }
+            }
+        }
+
+        return null
+    }
 }
+ 
