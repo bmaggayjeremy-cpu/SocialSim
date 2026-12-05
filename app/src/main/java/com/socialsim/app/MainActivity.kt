@@ -537,8 +537,7 @@ private fun SocialSimApp(
                             openAccountConnections(accountId, mode)
                         },
                         onMessageAccount = {
-                            // The next checkpoint connects this action
-                            // directly to the selected recipient's DM.
+                            // Direct recipient routing is added in Checkpoint 2B.
                             showAccountProfile = false
                             profileAccountId = null
                             profileScreenMode = "PROFILE"
@@ -579,12 +578,18 @@ private fun SocialSimApp(
                     when (selectedTab) {
                         SocialTab.HOME -> HomeScreen(
                             postRepository = postRepository,
-                            activeIdentityStore = activeIdentityStore
+                            activeIdentityStore = activeIdentityStore,
+                            onOpenProfile = { accountId ->
+                                openAccountProfile(accountId)
+                            }
                         )
 
                         SocialTab.EXPLORE -> ExploreScreen(
                             followRepository = followRepository,
-                            activeIdentityStore = activeIdentityStore
+                            activeIdentityStore = activeIdentityStore,
+                            onOpenProfile = { accountId ->
+                                openAccountProfile(accountId)
+                            }
                         )
 
                         SocialTab.CREATE -> CreateScreen(
