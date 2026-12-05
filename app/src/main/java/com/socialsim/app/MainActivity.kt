@@ -1,4 +1,3 @@
-
 package com.socialsim.app
 
 import android.Manifest
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -795,21 +794,24 @@ private fun SocialSimApp(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-            },
 
-            floatingActionButton = {
-                if (
-                    selectedTab == SocialTab.MESSAGES &&
-                    !showRoleplayScene &&
-                    !showAccountProfile
-                ) {
-                    FloatingActionButton(
-                        onClick = {
-                            showRoleplayScene = true
-                        }
+                    /*
+                     * MessagesScreen owns the inbox compose FAB.
+                     * Keep the Roleplay shortcut in the top bar so
+                     * the two actions never overlap.
+                     */
+                    if (
+                        selectedTab == SocialTab.MESSAGES &&
+                        !showRoleplayScene &&
+                        !showAccountProfile
                     ) {
-                        Text("Roleplay")
+                        OutlinedButton(
+                            onClick = {
+                                showRoleplayScene = true
+                            }
+                        ) {
+                            Text("Roleplay")
+                        }
                     }
                 }
             },
@@ -860,8 +862,16 @@ private fun SocialSimApp(
             }
         ) { innerPadding ->
 
+            /*
+             * Apply Scaffold's content padding once and mark those
+             * insets as consumed so nested screens do not apply them
+             * a second time.
+             */
             Box(
-                modifier = Modifier.padding(innerPadding)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
             ) {
                 when {
                     showAccountProfile &&
