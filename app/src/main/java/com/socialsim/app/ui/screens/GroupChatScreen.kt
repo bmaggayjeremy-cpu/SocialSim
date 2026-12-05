@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -33,8 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.socialsim.app.data.entity.AccountEntity
+import com.socialsim.app.data.entity.ConversationEntity
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.GroupChatRepository
+import com.socialsim.app.data.repository.GroupMessageItem
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -66,7 +67,7 @@ fun GroupChatScreen(
         if (activeAccountId != null) {
             repository.observeGroups(activeAccountId!!)
         } else {
-            flowOf(emptyList())
+            flowOf(emptyList<ConversationEntity>())
         }
     }
 
@@ -104,7 +105,7 @@ fun GroupChatScreen(
         if (selectedGroupId != null) {
             repository.observeGroupMessages(selectedGroupId!!)
         } else {
-            flowOf(emptyList())
+            flowOf(emptyList<GroupMessageItem>())
         }
     }
 
@@ -114,7 +115,7 @@ fun GroupChatScreen(
         if (selectedGroupId != null) {
             repository.observeGroupParticipants(selectedGroupId!!)
         } else {
-            flowOf(emptyList())
+            flowOf(emptyList<AccountEntity>())
         }
     }
 
@@ -131,12 +132,9 @@ fun GroupChatScreen(
     }
 
     /*
-     * Applying imePadding at the screen root keeps the group
-     * composer above the software keyboard.
-     *
-     * The conversation view gives its history the available
-     * remaining height, so the composer does not scroll away
-     * with older messages.
+     * Keep the screen above the Android keyboard.
+     * The conversation history receives the remaining height,
+     * while its composer remains anchored at the bottom.
      */
     Column(
         modifier = Modifier
@@ -267,8 +265,8 @@ fun GroupChatScreen(
 
 @Composable
 private fun GroupListContent(
-    activeAccount: com.socialsim.app.data.entity.AccountEntity?,
-    groups: List<com.socialsim.app.data.entity.ConversationEntity>,
+    activeAccount: AccountEntity?,
+    groups: List<ConversationEntity>,
     onCreateGroup: () -> Unit,
     onOpenGroup: (String) -> Unit
 ) {
@@ -363,8 +361,8 @@ private fun GroupListContent(
 
 @Composable
 private fun CreateGroupContent(
-    activeAccount: com.socialsim.app.data.entity.AccountEntity?,
-    availableAccounts: List<com.socialsim.app.data.entity.AccountEntity>,
+    activeAccount: AccountEntity?,
+    availableAccounts: List<AccountEntity>,
     groupName: String,
     selectedAccountIds: Set<String>,
     statusMessage: String,
@@ -518,9 +516,9 @@ private fun GroupConversationContent(
     groupTitle: String,
     groupCreatorAccountId: String?,
     activeAccountId: String?,
-    participants: List<com.socialsim.app.data.entity.AccountEntity>,
-    messages: List<com.socialsim.app.data.repository.GroupMessageWithSender>,
-    activeAccount: com.socialsim.app.data.entity.AccountEntity?,
+    participants: List<AccountEntity>,
+    messages: List<GroupMessageItem>,
+    activeAccount: AccountEntity?,
     messageText: String,
     statusMessage: String,
     onMessageTextChange: (String) -> Unit,
@@ -531,8 +529,7 @@ private fun GroupConversationContent(
         modifier = Modifier.fillMaxSize()
     ) {
         /*
-         * Chat header: back navigation is placed first,
-         * matching the direct-message conversation header.
+         * Group chat header with back navigation on the left.
          */
         Row(
             modifier = Modifier
@@ -577,8 +574,8 @@ private fun GroupConversationContent(
         GroupHairline()
 
         /*
-         * Only the conversation history scrolls.
-         * The composer remains anchored beneath it.
+         * The message history scrolls independently.
+         * The composer remains fixed below the history.
          */
         Column(
             modifier = Modifier
@@ -638,7 +635,8 @@ private fun GroupConversationContent(
                 )
             } else {
                 messages.forEach { item ->
-                    val own = item.message.senderAccountId == activeAccountId
+                    val own =
+                        item.message.senderAccountId == activeAccountId
 
                     val sender = item.sender
                         ?: if (own) activeAccount else null
@@ -700,9 +698,8 @@ private fun GroupConversationContent(
         }
 
         /*
-         * Keyboard-safe, fixed composer.
-         * imePadding on the screen root moves this whole area
-         * above the Android keyboard.
+         * Fixed composer. The root imePadding moves it above
+         * the keyboard instead of allowing it to be covered.
          */
         Column(
             modifier = Modifier
@@ -759,3 +756,4 @@ private fun GroupHairline() {
             .background(MaterialTheme.colorScheme.outlineVariant)
     )
 }
+ 
