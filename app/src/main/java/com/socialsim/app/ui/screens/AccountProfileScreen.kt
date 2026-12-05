@@ -1,8 +1,17 @@
-
 package com.socialsim.app.ui.screens
 
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.net.Uri
+import android.os.Build
+import android.widget.ImageView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -32,10 +43,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
@@ -46,16 +60,24 @@ import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.ProfileAppearanceRepository
+import com.socialsim.app.data.repository.ProfileBanner
 import com.socialsim.app.ui.components.CharacterPresenceIndicator
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.File
 
 private val AccountProfileBlue = Color(0xFF1D9BF0)
 private val AccountProfileDivider = Color(0xFF2F3336)
 private val AccountProfileBlack = Color(0xFF000000)
 private val AccountProfileMuted = Color(0xFF71767B)
+
+private enum class AccountProfileTab {
+    POSTS,
+    REPOSTS,
+    LIKES
+}
 
 @Composable
 fun AccountProfileScreen(
@@ -75,6 +97,10 @@ fun AccountProfileScreen(
         AppDatabase.getDatabase(context.applicationContext)
     }
 
+    val appearanceRepository = remember(context, database) {
+        ProfileAppearanceRepository(context.applicationContext, database)
+    }
+
     val presenceStore = remember(context) {
         CharacterPresenceStore(context.applicationContext)
     }
@@ -89,10 +115,7 @@ fun AccountProfileScreen(
     val activeAccountId by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
 
-    val followingIds by remember(
-        followRepository,
-        activeAccountId
-    ) {
+    val followingIds by remember(followRepository, activeAccountId) {
         if (activeAccountId.isNullOrBlank()) {
             flowOf(emptySet())
         } else {
@@ -123,9 +146,7 @@ fun AccountProfileScreen(
     }
 
     val connectionAccounts = connectionIds.mapNotNull { id ->
-        accounts.firstOrNull {
-            it.id == id && it.isActive
-        }
+        accounts.firstOrNull { it.id == id && it.isActive }
     }
 
     var linkedCharacter by remember(accountId) {
@@ -149,6 +170,59 @@ fun AccountProfileScreen(
         }
     }
 
+    var banner by remember(accountId) {
+        mutableStateOf<ProfileBanner?>(null)
+    }
+
+    var bannerMessage by remember(accountId) {
+        mutableStateOf<String?>(null)
+    }
+
+    val isHumanProfile = account?.accountType.equals("MAIN", true) ||
+        account?.accountType.equals("ALT", true)
+
+    LaunchedEffect(accountId, linkedCharacter?.id, isHumanProfile) {
+        banner = null
+
+        banner = try {
+            if (isHumanProfile) {
+                appearanceRepository.getAccountBanner(accountId)
+            } else {
+                linkedCharacter?.let {
+                    appearanceRepository.getCharacterBanner(it.id)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    val bannerPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { selectedUri ->
+        if (selectedUri != null && isHumanProfile) {
+            bannerMessage = null
+
+            val selected = selectedUri
+            rememberBannerSave(
+                selectedUri = selected,
+                accountId = accountId,
+                appearanceRepository = appearanceRepository,
+                onSaved = { saved ->
+                    banner = saved
+                    bannerMessage = "Banner updated."
+                },
+                onError = { message ->
+                    bannerMessage = message
+                }
+            )
+        }
+    }
+
+    var selectedTab by remember(accountId) {
+        mutableStateOf(AccountProfileTab.POSTS)
+    }
+
     var isProcessingFollow by remember(accountId, activeAccountId) {
         mutableStateOf(false)
     }
@@ -158,7 +232,6 @@ fun AccountProfileScreen(
     }
 
     val scope = rememberCoroutineScope()
-
     val isOwnProfile = accountId == activeAccountId
     val isFollowing = accountId in followingIds
 
@@ -207,7 +280,7 @@ fun AccountProfileScreen(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (screenMode.equals("PROFILE", ignoreCase = true)) {
+                if (screenMode.equals("PROFILE", true)) {
                     Text(
                         text = "@$username",
                         color = AccountProfileMuted,
@@ -244,7 +317,7 @@ fun AccountProfileScreen(
                     }
                 }
             }
-        } else if (!screenMode.equals("PROFILE", ignoreCase = true)) {
+        } else if (!screenMode.equals("PROFILE", true)) {
             if (connectionAccounts.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -262,9 +335,7 @@ fun AccountProfileScreen(
                     )
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize()
-                ) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(
                         items = connectionAccounts,
                         key = { it.id }
@@ -273,33 +344,27 @@ fun AccountProfileScreen(
                             account = connection,
                             database = database,
                             presenceStore = presenceStore,
-                            onClick = {
-                                onOpenProfile(connection.id)
-                            }
+                            onClick = { onOpenProfile(connection.id) }
                         )
                     }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize()
-            ) {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(145.dp)
-                            .background(AccountProfileBlue)
-                    ) {
-                        Text(
-                            text = "SOCIALSIM",
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(16.dp),
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    ProfileBannerHeader(
+                        banner = banner,
+                        isHumanProfile = isHumanProfile,
+                        character = linkedCharacter,
+                        canEdit = isHumanProfile && isOwnProfile,
+                        onEdit = {
+                            bannerPicker.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        }
+                    )
 
                     Row(
                         modifier = Modifier
@@ -350,11 +415,7 @@ fun AccountProfileScreen(
                                         }
                                     ) {
                                         Text(
-                                            if (isProcessingFollow) {
-                                                "Wait…"
-                                            } else {
-                                                "Following"
-                                            }
+                                            if (isProcessingFollow) "Wait…" else "Following"
                                         )
                                     }
                                 } else {
@@ -380,19 +441,13 @@ fun AccountProfileScreen(
                                         }
                                     ) {
                                         Text(
-                                            if (isProcessingFollow) {
-                                                "Wait…"
-                                            } else {
-                                                "Follow"
-                                            }
+                                            if (isProcessingFollow) "Wait…" else "Follow"
                                         )
                                     }
                                 }
 
                                 OutlinedButton(
-                                    onClick = {
-                                        onMessageAccount(account.id)
-                                    }
+                                    onClick = { onMessageAccount(account.id) }
                                 ) {
                                     Text("Message")
                                 }
@@ -446,6 +501,22 @@ fun AccountProfileScreen(
                                 modifier = Modifier.padding(top = 5.dp)
                             )
                         }
+
+                        if (bannerMessage != null) {
+                            Text(
+                                text = bannerMessage.orEmpty(),
+                                color = AccountProfileBlue,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        if (statusMessage != null) {
+                            Text(
+                                text = statusMessage.orEmpty(),
+                                color = Color(0xFFFF6B6B),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
 
                     Row(
@@ -466,10 +537,7 @@ fun AccountProfileScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                "Following",
-                                color = AccountProfileMuted
-                            )
+                            Text("Following", color = AccountProfileMuted)
                         }
 
                         Row(
@@ -484,23 +552,8 @@ fun AccountProfileScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                "Followers",
-                                color = AccountProfileMuted
-                            )
+                            Text("Followers", color = AccountProfileMuted)
                         }
-                    }
-
-                    if (statusMessage != null) {
-                        Text(
-                            text = statusMessage.orEmpty(),
-                            color = Color(0xFFFF6B6B),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(
-                                horizontal = 16.dp,
-                                vertical = 6.dp
-                            )
-                        )
                     }
 
                     HorizontalDivider(
@@ -508,23 +561,21 @@ fun AccountProfileScreen(
                         color = AccountProfileDivider
                     )
 
-                    Text(
-                        text = "Posts",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(
-                            horizontal = 16.dp,
-                            vertical = 15.dp
+                    item {
+                        ProfileSubTabs(
+                            selectedTab = selectedTab,
+                            onSelect = { selectedTab = it }
                         )
-                    )
+                    }
                 }
 
                 item {
                     AccountProfileTimeline(
                         account = account,
                         linkedCharacter = linkedCharacter,
-                        postRepository = postRepository
+                        postRepository = postRepository,
+                        database = database,
+                        selectedTab = selectedTab
                     )
                 }
             }
@@ -532,11 +583,221 @@ fun AccountProfileScreen(
     }
 }
 
+@Composable
+private fun rememberBannerSave(
+    selectedUri: Uri,
+    accountId: String,
+    appearanceRepository: ProfileAppearanceRepository,
+    onSaved: (ProfileBanner) -> Unit,
+    onError: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(selectedUri, accountId) {
+        try {
+            onSaved(
+                appearanceRepository.saveAccountBanner(
+                    accountId = accountId,
+                    bannerUri = selectedUri
+                )
+            )
+        } catch (exception: Exception) {
+            onError(
+                exception.message ?: "SocialSim could not save this banner."
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileBannerHeader(
+    banner: ProfileBanner?,
+    isHumanProfile: Boolean,
+    character: CharacterEntity?,
+    canEdit: Boolean,
+    onEdit: () -> Unit
+) {
+    val themeSeed = character?.id?.hashCode()
+        ?: character?.username?.hashCode()
+        ?: 0
+
+    val themes = listOf(
+        Color(0xFF152B52) to Color(0xFF386FA4),
+        Color(0xFF3D1E48) to Color(0xFF985A83),
+        Color(0xFF173F3A) to Color(0xFF438B72),
+        Color(0xFF49301A) to Color(0xFFB47A42),
+        Color(0xFF28234F) to Color(0xFF7165B5)
+    )
+
+    val theme = themes[
+        (kotlin.math.abs(themeSeed) % themes.size)
+    ]
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(155.dp)
+            .clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
+            .then(
+                if (banner == null) {
+                    Modifier.background(
+                        Brush.linearGradient(
+                            colors = if (isHumanProfile) {
+                                listOf(
+                                    Color(0xFF12365A),
+                                    AccountProfileBlue
+                                )
+                            } else {
+                                listOf(theme.first, theme.second)
+                            }
+                        )
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(enabled = canEdit, onClick = onEdit)
+    ) {
+        if (banner != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { viewContext ->
+                    ImageView(viewContext).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                    }
+                },
+                update = { imageView ->
+                    try {
+                        val fileUri = Uri.fromFile(File(banner.localPath))
+
+                        if (Build.VERSION.SDK_INT >= 28) {
+                            val source = ImageDecoder.createSource(
+                                imageView.context.contentResolver,
+                                fileUri
+                            )
+                            val drawable = ImageDecoder.decodeDrawable(source)
+                            imageView.setImageDrawable(drawable)
+
+                            if (drawable is AnimatedImageDrawable) {
+                                drawable.start()
+                            }
+                        } else {
+                            imageView.setImageBitmap(
+                                BitmapFactory.decodeFile(banner.localPath)
+                            )
+                        }
+                    } catch (_: Exception) {
+                        imageView.setImageDrawable(null)
+                    }
+                }
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = if (isHumanProfile) {
+                        "SOCIALSIM"
+                    } else {
+                        character?.displayName?.uppercase() ?: "SOCIALSIM"
+                    },
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (!isHumanProfile) {
+                    Text(
+                        text = "A character in your SocialSim world",
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+
+        if (canEdit) {
+            Text(
+                text = if (banner == null) "Add banner" else "Change banner",
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileSubTabs(
+    selectedTab: AccountProfileTab,
+    onSelect: (AccountProfileTab) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        AccountProfileTab.values().forEach { tab ->
+            val selected = selectedTab == tab
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onSelect(tab) }
+                    .padding(vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = when (tab) {
+                        AccountProfileTab.POSTS -> "Posts"
+                        AccountProfileTab.REPOSTS -> "Reposts"
+                        AccountProfileTab.LIKES -> "Likes"
+                    },
+                    color = if (selected) Color.White else AccountProfileMuted,
+                    fontWeight = if (selected) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.Normal
+                    }
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.62f)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(
+                            if (selected) AccountProfileBlue
+                            else Color.Transparent
+                        )
+                )
+            }
+        }
+    }
+
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = AccountProfileDivider
+    )
+}
+
 /**
- * Displays presence only for a real linked AI account.
- *
- * MAIN and ALT accounts are deliberately excluded even if
- * unexpected or stale link data exists for them.
+ * Presence is displayed only for a linked, active AI character.
+ * MAIN and ALT accounts are excluded.
  */
 @Composable
 private fun AccountPresenceLabel(
@@ -555,21 +816,19 @@ private fun AccountPresenceLabel(
             return@LaunchedEffect
         }
 
-        val linkedCharacterId = try {
+        val characterId = try {
             val link = database.characterAccountLinkDao()
                 .getByAccountId(account.id)
 
-            link?.characterId?.takeIf { characterId ->
-                database.characterDao()
-                    .getById(characterId)
-                    ?.isActive == true
+            link?.characterId?.takeIf {
+                database.characterDao().getById(it)?.isActive == true
             }
         } catch (_: Exception) {
             null
         }
 
-        if (linkedCharacterId != null) {
-            presenceStore.observePresence(linkedCharacterId).collect {
+        if (characterId != null) {
+            presenceStore.observePresence(characterId).collect {
                 presence = it
             }
         }
@@ -651,17 +910,45 @@ private fun AccountConnectionRow(
 private fun AccountProfileTimeline(
     account: AccountEntity,
     linkedCharacter: CharacterEntity?,
-    postRepository: PostRepository
+    postRepository: PostRepository,
+    database: AppDatabase,
+    selectedTab: AccountProfileTab
 ) {
-    val allPosts by postRepository
+    val posts by postRepository
         .postsForAccount(account.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val posts = allPosts.filter {
-        it.parentPostId == null && !it.isDeleted
+    val reposts by postRepository
+        .repostsForAccount(account.id)
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val likedPosts by postRepository
+        .likedPostsForAccount(account.id)
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val visiblePosts = when (selectedTab) {
+        AccountProfileTab.POSTS -> posts.filter {
+            it.parentPostId == null &&
+                !it.isDeleted &&
+                !it.postType.equals("REPOST", true)
+        }
+
+        AccountProfileTab.REPOSTS -> reposts.filter {
+            !it.isDeleted
+        }
+
+        AccountProfileTab.LIKES -> likedPosts.filter {
+            !it.isDeleted && it.parentPostId == null
+        }
     }
 
-    if (posts.isEmpty()) {
+    if (visiblePosts.isEmpty()) {
+        val emptyText = when (selectedTab) {
+            AccountProfileTab.POSTS -> "No posts yet"
+            AccountProfileTab.REPOSTS -> "No reposts yet"
+            AccountProfileTab.LIKES -> "No liked posts yet"
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -669,25 +956,34 @@ private fun AccountProfileTimeline(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "No posts yet",
+                text = emptyText,
                 color = Color.White,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
 
             Text(
-                text = "When this account posts, its updates will appear here.",
+                text = when (selectedTab) {
+                    AccountProfileTab.POSTS ->
+                        "When this account posts, its updates will appear here."
+                    AccountProfileTab.REPOSTS ->
+                        "Posts shared again by this account will appear here."
+                    AccountProfileTab.LIKES ->
+                        "Posts liked by this account will appear here."
+                },
                 color = AccountProfileMuted,
                 style = MaterialTheme.typography.bodySmall
             )
         }
     } else {
         Column {
-            posts.forEach { post ->
+            visiblePosts.forEach { post ->
                 AccountProfilePostRow(
                     account = account,
                     linkedCharacter = linkedCharacter,
-                    post = post
+                    post = post,
+                    database = database,
+                    isRepost = selectedTab == AccountProfileTab.REPOSTS
                 )
             }
         }
@@ -698,8 +994,23 @@ private fun AccountProfileTimeline(
 private fun AccountProfilePostRow(
     account: AccountEntity,
     linkedCharacter: CharacterEntity?,
-    post: PostEntity
+    post: PostEntity,
+    database: AppDatabase,
+    isRepost: Boolean
 ) {
+    var originalPost by remember(post.id) {
+        mutableStateOf<PostEntity?>(null)
+    }
+
+    LaunchedEffect(post.quotedPostId, isRepost) {
+        originalPost = null
+
+        if (isRepost && !post.quotedPostId.isNullOrBlank()) {
+            originalPost = database.postDao().getById(post.quotedPostId!!)
+                ?.takeIf { !it.isDeleted }
+        }
+    }
+
     val authorName = linkedCharacter?.displayName
         ?: account.displayName
 
@@ -708,9 +1019,7 @@ private fun AccountProfilePostRow(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             SocialAvatar(
                 displayName = authorName,
                 accountId = account.id,
@@ -720,9 +1029,7 @@ private fun AccountProfilePostRow(
 
             Spacer(Modifier.width(10.dp))
 
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = authorName,
                     color = Color.White,
@@ -741,14 +1048,29 @@ private fun AccountProfilePostRow(
             }
         }
 
-        if (post.content.isNotBlank()) {
+        if (isRepost) {
             Text(
-                text = post.content,
+                text = "Reposted",
+                color = AccountProfileBlue,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 52.dp, top = 8.dp)
+            )
+        }
+
+        val displayContent = if (isRepost) {
+            originalPost?.content ?: "Shared a post"
+        } else {
+            post.content
+        }
+
+        if (displayContent.isNotBlank()) {
+            Text(
+                text = displayContent,
                 color = Color.White,
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(
                     start = 52.dp,
-                    top = 9.dp
+                    top = 8.dp
                 )
             )
         }
