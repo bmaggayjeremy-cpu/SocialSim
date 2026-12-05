@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
@@ -38,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.model.CharacterPresence
@@ -175,22 +175,73 @@ private fun DirectMessagesContent(
         initial = null
     )
 
+    /*
+     * Read the real Room records so the selected identity is
+     * validated against active Major Character links.
+     *
+     * NPC and unlinked AI accounts are deliberately excluded.
+     */
+    val accounts by database.accountDao()
+        .getAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val characterLinks by database.characterAccountLinkDao()
+        .observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val characters by database.characterDao()
+        .getAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val majorCharacterAccountIds = remember(
+        characterLinks,
+        characters
+    ) {
+        val charactersById = characters.associateBy {
+            it.id
+        }
+
+        characterLinks.mapNotNull { link ->
+            val character = charactersById[link.characterId]
+
+            if (
+                character != null &&
+                character.isActive &&
+                character.isMajorCharacter
+            ) {
+                link.accountId
+            } else {
+                null
+            }
+        }.toSet()
+    }
+
+    /*
+     * MAIN and ALT are selectable through the existing identity
+     * store helper. AI accounts are selectable only when their
+     * account IDs are in the verified Major Character set above.
+     */
+    val activeAccount = accounts.firstOrNull { account ->
+        account.id == activeAccountId &&
+            activeIdentityStore.isSelectableIdentity(
+                account = account,
+                majorCharacterAccountIds = majorCharacterAccountIds
+            )
+    }
+
+    val selectedAccountId = activeAccount?.id
+
     val activeAccounts by repository.observeActiveAccounts().collectAsState(
         initial = emptyList()
     )
 
-    val activeAccount = activeAccounts.firstOrNull {
-        it.id == activeAccountId &&
-            it.accountType.trim().uppercase() in setOf("MAIN", "ALT")
-    }
-
     val recipients = activeAccounts.filter {
-        it.id != activeAccountId && it.isActive
+        it.id != selectedAccountId && it.isActive
     }
 
-    val conversationsFlow = remember(activeAccountId) {
-        if (!activeAccountId.isNullOrBlank()) {
-            repository.observeConversations(activeAccountId!!)
+    val conversationsFlow = remember(selectedAccountId) {
+        if (!selectedAccountId.isNullOrBlank()) {
+            repository.observeConversations(selectedAccountId)
         } else {
             flowOf(emptyList())
         }
@@ -201,12 +252,12 @@ private fun DirectMessagesContent(
     )
 
     val unreadConversationsFlow = remember(
-        activeAccountId,
+        selectedAccountId,
         unreadCountRepository
     ) {
-        if (!activeAccountId.isNullOrBlank()) {
+        if (!selectedAccountId.isNullOrBlank()) {
             unreadCountRepository.observeUnreadConversations(
-                activeAccountId!!
+                selectedAccountId
             )
         } else {
             flowOf(emptyList())
@@ -267,16 +318,16 @@ private fun DirectMessagesContent(
         ?.equals("AI", ignoreCase = true) == true
 
     /*
-     * Messages are always observed through the active account ID.
-     * This prevents a previous Main/Alt identity from seeing
-     * another identity's conversation stream.
+     * Message observation is always scoped to the selected
+     * identity's account ID. Switching identities therefore
+     * cannot expose another identity's conversation stream.
      */
     val messagesFlow = remember(
         selectedConversationId,
-        activeAccountId
+        selectedAccountId
     ) {
         val conversationId = selectedConversationId
-        val accountId = activeAccountId
+        val accountId = selectedAccountId
 
         if (
             !conversationId.isNullOrBlank() &&
@@ -297,7 +348,8 @@ private fun DirectMessagesContent(
 
     /*
      * Reaction records are stored in the existing direct_messages
-     * table. They are used by the bubbles but never shown as messages.
+     * table. They are used by message bubbles but are not displayed
+     * as ordinary messages.
      */
     val displayMessages = remember(messages) {
         messages.filterNot {
@@ -309,9 +361,9 @@ private fun DirectMessagesContent(
     }
 
     /*
-     * Clear conversation state whenever Main/Alt identity changes.
+     * Clear conversation state whenever the active identity changes.
      */
-    LaunchedEffect(activeAccountId) {
+    LaunchedEffect(selectedAccountId) {
         selectedConversationId = null
         selectedRecipientId = ""
         recipientMenuExpanded = false
@@ -323,11 +375,11 @@ private fun DirectMessagesContent(
     }
 
     /*
-     * Mark only this account's conversation as read when it is opened.
+     * Mark only the selected identity's conversation as read.
      */
-    LaunchedEffect(selectedConversationId, activeAccountId) {
+    LaunchedEffect(selectedConversationId, selectedAccountId) {
         val conversationId = selectedConversationId
-        val accountId = activeAccountId
+        val accountId = selectedAccountId
 
         if (
             !conversationId.isNullOrBlank() &&
@@ -341,15 +393,15 @@ private fun DirectMessagesContent(
     }
 
     /*
-     * Open a conversation requested by the Profile Message button.
-     * The active Main/Alt account remains the sending identity.
+     * Open a conversation requested by a Profile Message action.
+     * The currently selected validated identity remains the sender.
      */
     LaunchedEffect(
         initialRecipientAccountId,
-        activeAccountId
+        selectedAccountId
     ) {
         val recipientId = initialRecipientAccountId
-        val senderId = activeAccountId
+        val senderId = selectedAccountId
 
         if (
             recipientId.isNullOrBlank() ||
@@ -400,7 +452,7 @@ private fun DirectMessagesContent(
             Text(
                 activeAccount?.let {
                     "Sending as ${it.displayName}  @${it.username}"
-                } ?: "Select a Main or Alt account to send messages.",
+                } ?: "Select a valid active identity to send messages.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -408,7 +460,7 @@ private fun DirectMessagesContent(
             if (activeAccount == null) {
                 EmptySectionCard(
                     title = "No active identity",
-                    description = "Choose a Main or Alt account from your Profile tab first."
+                    description = "Choose your Main, Alt, or an eligible Major Character account from the account drawer."
                 )
             } else {
                 Card(
@@ -477,19 +529,23 @@ private fun DirectMessagesContent(
 
                         Button(
                             onClick = {
-                                scope.launch {
-                                    try {
-                                        selectedConversationId =
-                                            repository.openOrCreateDirectConversation(
-                                                senderAccountId = activeAccount.id,
-                                                recipientAccountId = selectedRecipientId
-                                            )
+                                val sender = activeAccount
 
-                                        statusMessage = ""
-                                    } catch (exception: Exception) {
-                                        statusMessage =
-                                            exception.message
-                                                ?: "Could not open this conversation."
+                                if (sender != null) {
+                                    scope.launch {
+                                        try {
+                                            selectedConversationId =
+                                                repository.openOrCreateDirectConversation(
+                                                    senderAccountId = sender.id,
+                                                    recipientAccountId = selectedRecipientId
+                                                )
+
+                                            statusMessage = ""
+                                        } catch (exception: Exception) {
+                                            statusMessage =
+                                                exception.message
+                                                    ?: "Could not open this conversation."
+                                        }
                                     }
                                 }
                             },
@@ -590,7 +646,7 @@ private fun DirectMessagesContent(
         } else {
             /*
              * Conversation header.
-             * Presence and Wake Up appear only for a verified AI account.
+             * Presence and Wake Up remain available for eligible AI accounts.
              */
             Box(
                 modifier = Modifier.fillMaxWidth()
@@ -673,7 +729,7 @@ private fun DirectMessagesContent(
                     }
 
                     val own =
-                        message.senderAccountId == activeAccountId
+                        message.senderAccountId == selectedAccountId
 
                     val sender = item.sender ?: if (own) {
                         activeAccount
@@ -704,10 +760,10 @@ private fun DirectMessagesContent(
                         item = item,
                         own = own,
                         allMessages = messages,
-                        activeAccountId = activeAccountId,
+                        activeAccountId = selectedAccountId,
                         onToggleReaction = { targetMessageId, emoji ->
                             val conversationId = selectedConversationId
-                            val accountId = activeAccountId
+                            val accountId = selectedAccountId
 
                             if (
                                 !conversationId.isNullOrBlank() &&
@@ -825,7 +881,7 @@ private fun DirectMessagesContent(
 
                             Button(
                                 onClick = {
-                                    val accountId = activeAccountId
+                                    val accountId = selectedAccountId
                                     val conversationId = selectedConversationId
 
                                     if (
@@ -855,7 +911,7 @@ private fun DirectMessagesContent(
                                 },
                                 enabled = invitationActivity.isNotBlank() &&
                                     invitationLocation.isNotBlank() &&
-                                    activeAccountId != null,
+                                    selectedAccountId != null,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Send invitation")
@@ -898,7 +954,7 @@ private fun DirectMessagesContent(
 
                 Button(
                     onClick = {
-                        val accountId = activeAccountId
+                        val accountId = selectedAccountId
                         val conversationId = selectedConversationId
                         val content = messageText.trim()
 
@@ -926,7 +982,7 @@ private fun DirectMessagesContent(
                         }
                     },
                     enabled = messageText.isNotBlank() &&
-                        activeAccountId != null
+                        selectedAccountId != null
                 ) {
                     Text("Send")
                 }
