@@ -1,8 +1,6 @@
-
 package com.socialsim.app.ui.screens
 
 import android.text.format.DateUtils
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +18,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,9 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.SocialNotificationItem
 import com.socialsim.app.data.repository.SocialNotificationMuteStore
+import com.socialsim.app.data.repository.UnreadCountRepository
 
 @Composable
 fun NotificationsScreen(
@@ -42,6 +43,28 @@ fun NotificationsScreen(
     onOpenProfile: (String) -> Unit
 ) {
     val context = LocalContext.current
+
+    val database = remember(context) {
+        AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    val unreadCountRepository = remember(database, context) {
+        UnreadCountRepository(
+            database = database,
+            context = context.applicationContext
+        )
+    }
+
+    /*
+     * Reading the notification screen marks only this account's
+     * notifications as read. Re-entering under another identity
+     * performs a separate account-specific read update.
+     */
+    LaunchedEffect(accountId) {
+        if (accountId.isNotBlank()) {
+            unreadCountRepository.markNotificationsRead(accountId)
+        }
+    }
 
     val notifications by repository
         .observeNotifications(
@@ -250,4 +273,4 @@ private fun NotificationRow(
             }
         }
     }
-}
+} 
