@@ -8,12 +8,14 @@ import androidx.work.workDataOf
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettingsStore
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.flow.first
 
 /**
  * Executes bounded autonomous AI actions.
@@ -23,8 +25,14 @@ import kotlinx.coroutines.flow.first
  * - Autonomous direct-message text replies.
  * - Direct-message emoji reactions.
  * - Media-aware comments using photo/video metadata and captions.
+ * - Fictional character presence checks.
+ * - Temporary Away presence after successful autonomous activity.
  *
- * Scheduled cycles use the catch-up simulator and advance its
+ * Sleeping characters are excluded from ordinary autonomous
+ * activity. Their presence is refreshed before eligibility checks
+ * and again immediately before generation.
+ *
+ * Scheduled cycles use the catch-up simulator and advance their
  * checkpoint only after a successful cycle.
  *
  * Manual cycles use the configured action limit, do not simulate
@@ -53,6 +61,14 @@ class AutonomyWorker(
          * competing for the same characters or model runtime.
          */
         private val cycleMutex = Mutex()
+
+        /**
+         * Keep a character Away briefly after successfully
+         * completing an autonomous social activity.
+         *
+         * This is separate from the five-minute Wake Up transition.
+         */
+        private const val AUTONOMOUS_ACTIVITY_AWAY_MINUTES = 2L
     }
 
     override suspend fun doWork(): Result {
@@ -73,6 +89,9 @@ class AutonomyWorker(
 
         val catchUpSimulator =
             CatchUpSimulator(context)
+
+        val presenceStore =
+            CharacterPresenceStore(context)
 
         var modelSwapper: LlamaModelSwapper? = null
 
@@ -129,6 +148,23 @@ class AutonomyWorker(
                         .first()
 
                 if (!characterEnabled) continue
+
+                /*
+                 * Refresh the character's current presence before
+                 * including them in an ordinary autonomy cycle.
+                 *
+                 * Sleeping characters are Offline and must not
+                 * receive ordinary autonomous actions.
+                 *
+                 * Away is not treated as sleeping. Its immediate
+                 * DM reply behavior is handled by the reply engine.
+                 */
+                val currentPresence =
+                    presenceStore.refreshPresence(character.id)
+
+                if (currentPresence == CharacterPresence.OFFLINE) {
+                    continue
+                }
 
                 eligibleCharacterIds.add(character.id)
             }
@@ -296,6 +332,19 @@ class AutonomyWorker(
                     continue
                 }
 
+                /*
+                 * Refresh presence immediately before generation.
+                 *
+                 * A character may have entered their sleep schedule
+                 * after the initial eligibility check.
+                 */
+                val presenceBeforeAction =
+                    presenceStore.refreshPresence(characterId)
+
+                if (presenceBeforeAction == CharacterPresence.OFFLINE) {
+                    continue
+                }
+
                 // Recheck global pause immediately before generation.
                 settings =
                     settingsStore.settings.first()
@@ -332,6 +381,22 @@ class AutonomyWorker(
 
                 if (actionResult.performed) {
                     actionsSucceeded++
+
+                    /*
+                     * A successfully completed autonomous activity
+                     * makes the character temporarily Away.
+                     *
+                     * CharacterPresenceStore preserves sleep
+                     * schedule priority, so a sleeping character
+                     * remains Offline rather than being overwritten.
+                     */
+                    presenceStore.setAwayUntil(
+                        characterId = characterId,
+                        untilEpochMillis =
+                            System.currentTimeMillis() +
+                                AUTONOMOUS_ACTIVITY_AWAY_MINUTES *
+                                60_000L
+                    )
                 }
 
                 // -------------------------------------------------
@@ -375,6 +440,11 @@ class AutonomyWorker(
                 // 5C. AUTONOMOUS DIRECT-MESSAGE TEXT REPLY
                 // -------------------------------------------------
 
+                /*
+                 * The reply engine performs its own presence check.
+                 * This allows it to leave incoming messages pending
+                 * while the character is Away or Offline.
+                 */
                 if (characterAutonomyEnabled) {
 
                     try {
