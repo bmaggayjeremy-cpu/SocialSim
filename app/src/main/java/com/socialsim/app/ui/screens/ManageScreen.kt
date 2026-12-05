@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -53,10 +55,14 @@ import com.socialsim.app.ai.runtime.LlamaRuntimeStatusHub
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
+import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettings
 import com.socialsim.app.data.repository.AutonomySettingsStore
+import com.socialsim.app.data.repository.CharacterPresenceSnapshot
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.CharacterRepository
 import com.socialsim.app.data.repository.CharacterSnapshotRepository
+import com.socialsim.app.ui.components.CharacterPresenceIndicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,7 +98,6 @@ fun ManageScreen(
         mutableStateOf(false)
     }
 
-    // Manual autonomy cycle feedback.
     var manualCycleRunning by rememberSaveable {
         mutableStateOf(false)
     }
@@ -107,6 +112,10 @@ fun ManageScreen(
 
     val autonomySettingsStore = remember(context) {
         AutonomySettingsStore(context)
+    }
+
+    val presenceStore = remember(context) {
+        CharacterPresenceStore(context.applicationContext)
     }
 
     val localDream = remember {
@@ -140,8 +149,6 @@ fun ManageScreen(
         initial = AutonomySettings()
     )
 
-    // This is shared by the actual app and background model swappers.
-    // ManageScreen does not create an unrelated idle model swapper.
     val runtimeStatus by LlamaRuntimeStatusHub.status.collectAsState()
 
     val localDreamStatus by localDream.status.collectAsState()
@@ -170,20 +177,13 @@ fun ManageScreen(
                 validationResults[role]?.isValidGguf == true
         }
 
-    /*
-     * Observe the unique manual worker while it is queued or running.
-     * WorkManager's output data supplies the final action counts.
-     */
     LaunchedEffect(manualCycleRunning) {
-
         if (!manualCycleRunning) {
             return@LaunchedEffect
         }
 
         while (manualCycleRunning) {
-
             try {
-
                 val workInfos = withContext(Dispatchers.IO) {
                     workManager
                         .getWorkInfosForUniqueWork(
@@ -197,11 +197,8 @@ fun ManageScreen(
                 if (workInfo == null) {
                     manualCycleMessage =
                         "Waiting for the manual autonomy cycle to start."
-
                 } else {
-
                     when (workInfo.state) {
-
                         WorkInfo.State.ENQUEUED -> {
                             manualCycleMessage =
                                 "Queued — waiting for the autonomy worker."
@@ -218,7 +215,6 @@ fun ManageScreen(
                         }
 
                         WorkInfo.State.SUCCEEDED -> {
-
                             val output = workInfo.outputData
 
                             val autonomyEnabled =
@@ -285,7 +281,6 @@ fun ManageScreen(
                         }
 
                         WorkInfo.State.FAILED -> {
-
                             manualCycleMessage =
                                 "The manual autonomy cycle failed. Please check the build/runtime logs before trying again."
 
@@ -293,7 +288,6 @@ fun ManageScreen(
                         }
 
                         WorkInfo.State.CANCELLED -> {
-
                             manualCycleMessage =
                                 "The manual autonomy cycle was cancelled."
 
@@ -301,9 +295,7 @@ fun ManageScreen(
                         }
                     }
                 }
-
             } catch (exception: Exception) {
-
                 manualCycleMessage =
                     exception.message
                         ?: "Could not read the manual autonomy cycle status."
@@ -321,7 +313,6 @@ fun ManageScreen(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument()
         ) { uri: Uri? ->
-
             val role = selectedRole
 
             if (uri != null && role != null) {
@@ -347,7 +338,6 @@ fun ManageScreen(
 
                             validationResults =
                                 validationResults + (role to info)
-
                         } else {
                             assignmentStore.saveAssignment(
                                 role = role,
@@ -362,7 +352,6 @@ fun ManageScreen(
                             pickerMessage =
                                 "${info.displayName} assigned to ${role.displayName}."
                         }
-
                     } catch (exception: Exception) {
                         pickerMessage =
                             exception.message
@@ -394,7 +383,6 @@ fun ManageScreen(
                 }
 
                 updatedResults[role] = info
-
             } catch (_: Exception) {
                 // An inaccessible or invalid file cannot unlock autonomy.
             }
@@ -420,7 +408,6 @@ fun ManageScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-
             ScreenHeading(
                 title = "Manage",
                 subtitle = "SocialSim administration"
@@ -462,6 +449,7 @@ fun ManageScreen(
                         CharacterManagementCard(
                             character = character,
                             autonomySettingsStore = autonomySettingsStore,
+                            presenceStore = presenceStore,
                             onEdit = {
                                 onOpenCharacterCreator(character.id)
                             },
@@ -594,7 +582,6 @@ fun ManageScreen(
                                     }
                                 }
                             }
-
                         } else {
                             Text(
                                 text = localDreamStatus.message,
@@ -700,7 +687,6 @@ fun ManageScreen(
                             text = "All required model files are accessible. Models are loaded into RAM only when an AI task needs them.",
                             style = MaterialTheme.typography.bodyMedium
                         )
-
                     } else {
                         Text(
                             text = "Waiting for assigned models",
@@ -723,6 +709,7 @@ fun ManageScreen(
                                 "Global Autonomy",
                                 style = MaterialTheme.typography.titleMedium
                             )
+
                             Text(
                                 text = if (autonomySettings.isEnabled) {
                                     "Enabled — background character activity is allowed."
@@ -751,10 +738,6 @@ fun ManageScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-
-                    // -------------------------------------------------
-                    // MANUAL AUTONOMY CYCLE
-                    // -------------------------------------------------
 
                     Text(
                         text = "Manual autonomy cycle",
@@ -790,7 +773,6 @@ fun ManageScreen(
                                     .build()
 
                             try {
-
                                 workManager.enqueueUniqueWork(
                                     MANUAL_AUTONOMY_WORK_NAME,
                                     ExistingWorkPolicy.KEEP,
@@ -801,9 +783,7 @@ fun ManageScreen(
 
                                 manualCycleMessage =
                                     "Queued — waiting for the autonomy worker."
-
                             } catch (exception: Exception) {
-
                                 manualCycleRunning = false
 
                                 manualCycleMessage =
@@ -862,6 +842,7 @@ fun ManageScreen(
                             Text(
                                 "Autonomy interval: ${autonomySettings.intervalMinutes} minutes"
                             )
+
                             Text(
                                 "How often background autonomy is scheduled.",
                                 style = MaterialTheme.typography.bodySmall
@@ -915,6 +896,7 @@ fun ManageScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Offline catch-up")
+
                             Text(
                                 "Simulate limited activity from time spent away.",
                                 style = MaterialTheme.typography.bodySmall
@@ -939,6 +921,7 @@ fun ManageScreen(
                             Text(
                                 "Maximum catch-up: ${autonomySettings.maxCatchUpHours} hours"
                             )
+
                             Text(
                                 "Maximum offline time considered per cycle.",
                                 style = MaterialTheme.typography.bodySmall
@@ -994,6 +977,7 @@ fun ManageScreen(
                             Text(
                                 "Maximum actions per cycle: ${autonomySettings.maxActionsPerCycle}"
                             )
+
                             Text(
                                 "Limits how many autonomous actions can run in one cycle.",
                                 style = MaterialTheme.typography.bodySmall
@@ -1167,6 +1151,7 @@ fun ManageScreen(
 private fun CharacterManagementCard(
     character: CharacterEntity,
     autonomySettingsStore: AutonomySettingsStore,
+    presenceStore: CharacterPresenceStore,
     onEdit: () -> Unit,
     onReset: () -> Unit
 ) {
@@ -1210,6 +1195,11 @@ private fun CharacterManagementCard(
             CharacterAutonomyControl(
                 character = character,
                 settingsStore = autonomySettingsStore
+            )
+
+            CharacterPresenceControls(
+                character = character,
+                presenceStore = presenceStore
             )
 
             OutlinedButton(
@@ -1279,5 +1269,347 @@ private fun CharacterAutonomyControl(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun CharacterPresenceControls(
+    character: CharacterEntity,
+    presenceStore: CharacterPresenceStore
+) {
+    val scope = rememberCoroutineScope()
+
+    val initialSnapshot = remember(character.id) {
+        CharacterPresenceSnapshot(
+            characterId = character.id,
+            presence = CharacterPresence.ACTIVE,
+            sleepSchedule = com.socialsim.app.data.repository.CharacterSleepSchedule(),
+            awayUntil = null,
+            wakeTransitionUntil = null,
+            wakeOverrideUntil = null,
+            lastEvaluatedAt = 0L
+        )
+    }
+
+    val snapshot by presenceStore
+        .observeSnapshot(character.id)
+        .collectAsState(initial = initialSnapshot)
+
+    var startTime by rememberSaveable(character.id) {
+        mutableStateOf(snapshot.sleepSchedule.startTime)
+    }
+
+    var endTime by rememberSaveable(character.id) {
+        mutableStateOf(snapshot.sleepSchedule.endTime)
+    }
+
+    var actionMessage by remember(character.id) {
+        mutableStateOf<String?>(null)
+    }
+
+    var isSaving by remember(character.id) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(character.id) {
+        presenceStore.refreshPresence(character.id)
+    }
+
+    LaunchedEffect(
+        snapshot.sleepSchedule.startTime,
+        snapshot.sleepSchedule.endTime
+    ) {
+        startTime = snapshot.sleepSchedule.startTime
+        endTime = snapshot.sleepSchedule.endTime
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Text(
+                text = "Character Presence",
+                style = MaterialTheme.typography.titleSmall
+            )
+
+            Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CharacterPresenceIndicator(
+                    presence = snapshot.presence,
+                    indicatorSize = 11.dp,
+                    showLabel = true
+                )
+
+                Spacer(
+                    modifier = Modifier.weight(1f)
+                )
+
+                Text(
+                    text = if (character.isActive) {
+                        "Character enabled"
+                    } else {
+                        "Character inactive"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = when (snapshot.presence) {
+                    CharacterPresence.ACTIVE ->
+                        "Available for normal social activity and immediate messages."
+
+                    CharacterPresence.AWAY ->
+                        "Temporarily unavailable. Incoming messages remain pending."
+
+                    CharacterPresence.OFFLINE ->
+                        "Sleeping or offline. Autonomous actions and immediate replies are skipped."
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            Text(
+                text = "Sleep schedule",
+                style = MaterialTheme.typography.titleSmall
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "Enable sleep schedule",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+
+                    Text(
+                        text = "Uses your device's local time.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                Switch(
+                    checked = snapshot.sleepSchedule.enabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            isSaving = true
+                            actionMessage = null
+
+                            try {
+                                presenceStore.setSleepSchedule(
+                                    characterId = character.id,
+                                    enabled = enabled,
+                                    startTime = startTime,
+                                    endTime = endTime
+                                )
+
+                                actionMessage =
+                                    if (enabled) {
+                                        "Sleep schedule enabled."
+                                    } else {
+                                        "Sleep schedule disabled."
+                                    }
+                            } catch (exception: Exception) {
+                                actionMessage =
+                                    exception.message
+                                        ?: "Could not update the sleep schedule."
+                            } finally {
+                                isSaving = false
+                            }
+                        }
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = startTime,
+                    onValueChange = {
+                        startTime = it
+                        actionMessage = null
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = {
+                        Text("Sleep starts")
+                    },
+                    placeholder = {
+                        Text("23:00")
+                    },
+                    singleLine = true,
+                    enabled = !isSaving
+                )
+
+                OutlinedTextField(
+                    value = endTime,
+                    onValueChange = {
+                        endTime = it
+                        actionMessage = null
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = {
+                        Text("Wake time")
+                    },
+                    placeholder = {
+                        Text("07:00")
+                    },
+                    singleLine = true,
+                    enabled = !isSaving
+                )
+            }
+
+            Text(
+                text = "Use 24-hour HH:mm format, for example 23:00 and 07:00. Overnight schedules are supported.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Button(
+                onClick = {
+                    scope.launch {
+                        isSaving = true
+                        actionMessage = null
+
+                        try {
+                            presenceStore.setSleepSchedule(
+                                characterId = character.id,
+                                enabled = snapshot.sleepSchedule.enabled,
+                                startTime = startTime.trim(),
+                                endTime = endTime.trim()
+                            )
+
+                            actionMessage = "Sleep schedule saved."
+                        } catch (exception: Exception) {
+                            actionMessage =
+                                exception.message
+                                    ?: "Invalid time. Use HH:mm, such as 23:00."
+                        } finally {
+                            isSaving = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSaving
+            ) {
+                Text(
+                    if (isSaving) {
+                        "Saving..."
+                    } else {
+                        "Save Sleep Schedule"
+                    }
+                )
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+
+            Text(
+                text = "Presence administration",
+                style = MaterialTheme.typography.titleSmall
+            )
+
+            Text(
+                text = "These controls affect this character's social availability. Scheduled sleep still takes priority over temporary Away status.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                presenceStore.setAwayUntil(
+                                    characterId = character.id,
+                                    untilEpochMillis =
+                                        System.currentTimeMillis() +
+                                            60L * 60L * 1000L
+                                )
+
+                                actionMessage =
+                                    "Character marked Away for one hour, unless scheduled sleep begins first."
+                            } catch (exception: Exception) {
+                                actionMessage =
+                                    exception.message
+                                        ?: "Could not mark character Away."
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = character.isActive
+                ) {
+                    Text("Away 1 hour")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                presenceStore.clearAway(character.id)
+                                actionMessage =
+                                    "Temporary Away status cleared."
+                            } catch (exception: Exception) {
+                                actionMessage =
+                                    exception.message
+                                        ?: "Could not clear Away status."
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = character.isActive
+                ) {
+                    Text("Clear Away")
+                }
+            }
+
+            if (snapshot.presence == CharacterPresence.OFFLINE) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                presenceStore.wakeUp(character.id)
+                                actionMessage =
+                                    "Wake-up started. The character will remain Away during the five-minute transition."
+                            } catch (exception: Exception) {
+                                actionMessage =
+                                    exception.message
+                                        ?: "Could not start the wake-up transition."
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = character.isActive
+                ) {
+                    Text("Wake Up Character")
+                }
+            }
+
+            if (actionMessage != null) {
+                Text(
+                    text = actionMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
     }
 }
