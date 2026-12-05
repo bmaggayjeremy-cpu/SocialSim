@@ -39,12 +39,71 @@ class DirectMessageRepository(
     }
 
     /**
-     * Observes only direct conversations in which [accountId] is a participant.
+     * Validates the account that is acting as the sender.
      *
-     * The other participant is resolved from the conversation's creator and
-     * original recipient handle. This is important for Main <-> Alt chats:
-     * when the creator switches identities, the other side must be shown as
-     * the recipient rather than accidentally showing the active account itself.
+     * MAIN and ALT accounts remain supported.
+     *
+     * AI accounts are accepted only when they are linked to an
+     * active Major Character. NPC and unlinked AI accounts are rejected.
+     *
+     * This validation uses existing Room v4 records and does not
+     * change the database schema.
+     */
+    private suspend fun validateSenderIdentity(
+        senderAccountId: String
+    ): AccountEntity {
+
+        val sender = accountDao.getById(senderAccountId)
+            ?: throw IllegalArgumentException(
+                "Your active account no longer exists."
+            )
+
+        require(sender.isActive) {
+            "Your active account is inactive."
+        }
+
+        when (sender.accountType.trim().uppercase()) {
+            "MAIN", "ALT" -> {
+                // Existing human identities remain supported.
+            }
+
+            "AI" -> {
+                val link = database.characterAccountLinkDao()
+                    .getByAccountId(sender.id)
+                    ?: throw IllegalArgumentException(
+                        "This AI account is not linked to a character."
+                    )
+
+                val character = database.characterDao()
+                    .getById(link.characterId)
+                    ?: throw IllegalArgumentException(
+                        "The linked character could not be found."
+                    )
+
+                require(character.isActive) {
+                    "This character is inactive and cannot send messages."
+                }
+
+                require(character.isMajorCharacter) {
+                    "NPC accounts cannot be used as active sending identities."
+                }
+            }
+
+            else -> {
+                throw IllegalArgumentException(
+                    "This account type cannot send messages."
+                )
+            }
+        }
+
+        return sender
+    }
+
+    /**
+     * Observes only direct conversations in which accountId participates.
+     *
+     * The other participant is resolved from the conversation creator
+     * and original recipient username.
      */
     fun observeConversations(
         accountId: String
@@ -67,6 +126,7 @@ class DirectMessageRepository(
             val accountsByUsername = accounts.associateBy {
                 it.username
             }
+
             val accountsById = accounts.associateBy {
                 it.id
             }
@@ -81,6 +141,7 @@ class DirectMessageRepository(
                 }
                 .sortedByDescending { it.updatedAt }
                 .map { conversation ->
+
                     val otherAccount = if (
                         conversation.createdByAccountId == accountId
                     ) {
@@ -98,11 +159,9 @@ class DirectMessageRepository(
     }
 
     /**
-     * Fail-closed compatibility overload for any older caller.
+     * Fail-closed compatibility overload.
      *
-     * A message stream must always be scoped to an explicit active account.
-     * Returning an empty stream here prevents a legacy caller from exposing
-     * conversation contents without proving participant membership.
+     * A message stream must be scoped to an explicit participant account.
      */
     @Deprecated(
         message = "Pass the active accountId to observeMessages(conversationId, accountId)."
@@ -114,10 +173,7 @@ class DirectMessageRepository(
     }
 
     /**
-     * Observes messages only when [accountId] belongs to the conversation.
-     *
-     * Passing a conversation ID left over from a previous Main/Alt session
-     * cannot expose messages to an identity that is not a participant.
+     * Observes messages only when accountId belongs to the conversation.
      */
     fun observeMessages(
         conversationId: String,
@@ -154,6 +210,12 @@ class DirectMessageRepository(
         }
     }
 
+    /**
+     * Opens an existing direct conversation or creates a new one.
+     *
+     * The sender can be MAIN, ALT, or a verified active Major Character.
+     * The recipient can be any active account, including an NPC.
+     */
     suspend fun openOrCreateDirectConversation(
         senderAccountId: String,
         recipientAccountId: String
@@ -171,20 +233,7 @@ class DirectMessageRepository(
             "You cannot start a conversation with the same account."
         }
 
-        val sender = accountDao.getById(senderAccountId)
-            ?: throw IllegalArgumentException(
-                "Your active account no longer exists."
-            )
-
-        require(sender.isActive) {
-            "Your active account is inactive."
-        }
-
-        require(
-            sender.accountType.trim().uppercase() in setOf("MAIN", "ALT")
-        ) {
-            "Only Main and Alt accounts can send messages as the active identity."
-        }
+        val sender = validateSenderIdentity(senderAccountId)
 
         val recipient = accountDao.getById(recipientAccountId)
             ?: throw IllegalArgumentException(
@@ -196,7 +245,7 @@ class DirectMessageRepository(
         }
 
         val existingMemberships = participantDao
-            .getForAccount(senderAccountId)
+            .getForAccount(sender.id)
             .first()
 
         val existingConversationIds = existingMemberships
@@ -231,7 +280,7 @@ class DirectMessageRepository(
         val newConversation = ConversationEntity(
             title = recipient.username,
             conversationType = "DIRECT",
-            createdByAccountId = senderAccountId
+            createdByAccountId = sender.id
         )
 
         database.withTransaction {
@@ -241,7 +290,7 @@ class DirectMessageRepository(
                 listOf(
                     ConversationParticipantEntity(
                         conversationId = newConversation.id,
-                        accountId = senderAccountId
+                        accountId = sender.id
                     ),
                     ConversationParticipantEntity(
                         conversationId = newConversation.id,
@@ -254,31 +303,22 @@ class DirectMessageRepository(
         return newConversation.id
     }
 
+    /**
+     * Sends a regular direct message as the selected active identity.
+     */
     suspend fun sendTextMessage(
         conversationId: String,
         senderAccountId: String,
         content: String
     ) {
+
         val cleanedContent = content.trim()
 
         require(cleanedContent.isNotEmpty()) {
             "A message cannot be empty."
         }
 
-        val sender = accountDao.getById(senderAccountId)
-            ?: throw IllegalArgumentException(
-                "Your sending account no longer exists."
-            )
-
-        require(sender.isActive) {
-            "Your sending account is inactive."
-        }
-
-        require(
-            sender.accountType.trim().uppercase() in setOf("MAIN", "ALT")
-        ) {
-            "Messages must be sent from your active Main or Alt account."
-        }
+        val sender = validateSenderIdentity(senderAccountId)
 
         val conversation = conversationDao.getById(conversationId)
             ?: throw IllegalArgumentException(
@@ -300,7 +340,7 @@ class DirectMessageRepository(
 
         require(
             participants.any {
-                it.accountId == senderAccountId
+                it.accountId == sender.id
             }
         ) {
             "Your active account is not a participant in this conversation."
@@ -310,7 +350,7 @@ class DirectMessageRepository(
             messageDao.insert(
                 DirectMessageEntity(
                     conversationId = conversationId,
-                    senderAccountId = senderAccountId,
+                    senderAccountId = sender.id,
                     content = cleanedContent,
                     messageType = "TEXT"
                 )
@@ -324,6 +364,13 @@ class DirectMessageRepository(
         }
     }
 
+    /**
+     * Sends an event invitation as the selected active identity.
+     *
+     * Invitations remain restricted to direct conversations with
+     * AI recipients. The sender may be MAIN, ALT, or a verified
+     * active Major Character.
+     */
     suspend fun sendEventInvitation(
         conversationId: String,
         senderAccountId: String,
@@ -342,20 +389,7 @@ class DirectMessageRepository(
             "Enter a location for the invitation."
         }
 
-        val sender = accountDao.getById(senderAccountId)
-            ?: throw IllegalArgumentException(
-                "Your sending account no longer exists."
-            )
-
-        require(sender.isActive) {
-            "Your sending account is inactive."
-        }
-
-        require(
-            sender.accountType.trim().uppercase() in setOf("MAIN", "ALT")
-        ) {
-            "Only your active Main or Alt account can send invitations."
-        }
+        val sender = validateSenderIdentity(senderAccountId)
 
         val conversation = conversationDao.getById(conversationId)
             ?: throw IllegalArgumentException(
@@ -377,14 +411,14 @@ class DirectMessageRepository(
 
         require(
             participants.any {
-                it.accountId == senderAccountId
+                it.accountId == sender.id
             }
         ) {
             "Your active account is not a participant in this conversation."
         }
 
         val otherParticipants = participants.filter {
-            it.accountId != senderAccountId
+            it.accountId != sender.id
         }
 
         require(otherParticipants.size == 1) {
@@ -414,7 +448,7 @@ class DirectMessageRepository(
 
         val invitationMessage = DirectMessageEntity(
             conversationId = conversationId,
-            senderAccountId = senderAccountId,
+            senderAccountId = sender.id,
             content = EventInvitationCodec.encode(invitation),
             messageType = "EVENT_INVITATION"
         )
@@ -430,12 +464,8 @@ class DirectMessageRepository(
         }
 
         /*
-         * The invitation is already safely stored.
-         * Character decision generation happens afterward so a model
-         * failure cannot undo or lose the invitation.
-         *
-         * If the local model is not assigned or cannot respond,
-         * the invitation remains PENDING.
+         * The invitation is safely stored before character decision
+         * generation. A model failure cannot undo the saved invitation.
          */
         val decisionEngine = invitationDecisionEngine
 
@@ -446,10 +476,6 @@ class DirectMessageRepository(
                     recipientAccountId = recipient.id
                 )
 
-                /*
-                 * The decision engine returns only after its reply
-                 * and invitation status have been saved successfully.
-                 */
                 SocialNotificationManager.notifyInvitationReply(
                     characterName = recipient.displayName,
                     accepted = decision.accepted,
@@ -459,7 +485,6 @@ class DirectMessageRepository(
 
             } catch (_: Exception) {
                 // Keep the invitation pending if a decision cannot be made.
-                // Notification errors must not affect the saved invitation.
             }
         }
     }
