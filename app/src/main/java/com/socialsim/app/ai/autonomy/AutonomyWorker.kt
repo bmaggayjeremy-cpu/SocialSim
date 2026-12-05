@@ -256,7 +256,8 @@ class AutonomyWorker(
             val dmReplyEngine =
                 DirectMessageAIReplyEngine(
                     database = database,
-                    modelSwapper = modelSwapper
+                    modelSwapper = modelSwapper,
+                    presenceStore = presenceStore
                 )
 
             val dmReactionEngine =
@@ -441,9 +442,10 @@ class AutonomyWorker(
                 // -------------------------------------------------
 
                 /*
-                 * The reply engine performs its own presence check.
-                 * This allows it to leave incoming messages pending
-                 * while the character is Away or Offline.
+                 * The reply engine receives this same presence store
+                 * and performs its own presence check. This allows it
+                 * to leave incoming messages pending while the
+                 * character is Away or Offline.
                  */
                 if (characterAutonomyEnabled) {
 
@@ -712,3 +714,4 @@ class AutonomyWorker(
         }
     }
 }
+ 
