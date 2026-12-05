@@ -17,6 +17,10 @@ import kotlinx.coroutines.flow.first
  *
  * The catch-up checkpoint is advanced only after all
  * scheduled action attempts have completed successfully.
+ *
+ * AI direct-message reactions are evaluated after each
+ * character's scheduled action, using the character's
+ * assigned social model and personality context.
  */
 class AutonomyWorker(
     appContext: Context,
@@ -53,6 +57,7 @@ class AutonomyWorker(
                         "autonomy_enabled" to false,
                         "actions_attempted" to 0,
                         "actions_succeeded" to 0,
+                        "dm_reactions_saved" to 0,
                         "checkpoint_advanced" to false
                     )
                 )
@@ -121,6 +126,7 @@ class AutonomyWorker(
                             catchUpPlan.actionBudget,
                         "actions_attempted" to 0,
                         "actions_succeeded" to 0,
+                        "dm_reactions_saved" to 0,
                         "checkpoint_advanced" to false
                     )
                 )
@@ -145,12 +151,19 @@ class AutonomyWorker(
                     modelSwapper = modelSwapper
                 )
 
+            val reactionEngine =
+                DirectMessageAIReactionEngine(
+                    database = database,
+                    modelSwapper = modelSwapper
+                )
+
             // -------------------------------------------------
             // 5. EXECUTE THE ACTION BUDGET
             // -------------------------------------------------
 
             var actionsAttempted = 0
             var actionsSucceeded = 0
+            var dmReactionsSaved = 0
 
             val actionBudget =
                 catchUpPlan.actionBudget
@@ -170,6 +183,7 @@ class AutonomyWorker(
                             "autonomy_enabled" to false,
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
+                            "dm_reactions_saved" to dmReactionsSaved,
                             "checkpoint_advanced" to false
                         )
                     )
@@ -216,6 +230,7 @@ class AutonomyWorker(
                             "autonomy_enabled" to false,
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
+                            "dm_reactions_saved" to dmReactionsSaved,
                             "checkpoint_advanced" to false
                         )
                     )
@@ -234,23 +249,114 @@ class AutonomyWorker(
 
                 if (actionResult.performed) {
                     actionsSucceeded++
+                }
 
-                    /*
-                     * Notify only after the action has completed.
-                     * NONE and unsuccessful actions never notify.
-                     */
-                    if (
+                // -------------------------------------------------
+                // 5A. CHECK FOR AN INCOMING HUMAN DM
+                // -------------------------------------------------
+
+                /*
+                 * Recheck global autonomy after the action.
+                 * Do not begin a reaction if the user paused
+                 * the simulation while the action was generating.
+                 */
+                settings =
+                    settingsStore.settings.first()
+
+                if (!settings.isEnabled) {
+
+                    catchUpSimulator.resetCheckpoint()
+
+                    return Result.success(
+                        workDataOf(
+                            "autonomy_enabled" to false,
+                            "actions_attempted" to actionsAttempted,
+                            "actions_succeeded" to actionsSucceeded,
+                            "dm_reactions_saved" to dmReactionsSaved,
+                            "checkpoint_advanced" to false
+                        )
+                    )
+                }
+
+                /*
+                 * Recheck the character's current state and
+                 * individual autonomy setting before reacting.
+                 */
+                val latestCharacter =
+                    database.characterDao()
+                        .getById(characterId)
+
+                if (
+                    latestCharacter != null &&
+                    latestCharacter.isActive &&
+                    !latestCharacter.isPaused
+                ) {
+
+                    val reactionAutonomyEnabled =
+                        settingsStore
+                            .characterAutonomyEnabled(characterId)
+                            .first()
+
+                    if (reactionAutonomyEnabled) {
+
+                        try {
+
+                            /*
+                             * The reaction engine:
+                             * - finds the newest unprocessed incoming
+                             *   human message for this character;
+                             * - uses the character's assigned social
+                             *   model and personality context;
+                             * - chooses an approved emoji or NONE;
+                             * - saves the decision as a hidden
+                             *   reaction event in the existing
+                             *   direct_messages table.
+                             */
+                            val reactionSaved =
+                                reactionEngine
+                                    .reactToLatestIncomingMessage(
+                                        characterId
+                                    )
+
+                            if (reactionSaved) {
+                                dmReactionsSaved++
+                            }
+
+                        } catch (
+                            exception: CancellationException
+                        ) {
+                            // WorkManager cancellation must remain
+                            // cancellation, not a swallowed error.
+                            throw exception
+
+                        } catch (_: Exception) {
+                            /*
+                             * A reaction failure must not invalidate
+                             * an otherwise successful autonomy action.
+                             * A later cycle may retry the reaction.
+                             */
+                        }
+                    }
+                }
+
+                // -------------------------------------------------
+                // 5B. NOTIFY ABOUT AUTONOMOUS ACTIVITY
+                // -------------------------------------------------
+
+                if (
+                    actionResult.performed &&
+                    (
                         actionResult.actionType == "POST" ||
                         actionResult.actionType == "COMMENT"
-                    ) {
-                        SocialNotificationManager.notifyCharacterActivity(
-                            characterName = character.displayName,
-                            activityType = actionResult.actionType,
-                            detail = actionResult.detail,
-                            notificationKey =
-                                "${characterId}_${System.currentTimeMillis()}"
-                        )
-                    }
+                    )
+                ) {
+                    SocialNotificationManager.notifyCharacterActivity(
+                        characterName = character.displayName,
+                        activityType = actionResult.actionType,
+                        detail = actionResult.detail,
+                        notificationKey =
+                            "${characterId}_${System.currentTimeMillis()}"
+                    )
                 }
             }
 
@@ -270,6 +376,7 @@ class AutonomyWorker(
                         "autonomy_enabled" to false,
                         "actions_attempted" to actionsAttempted,
                         "actions_succeeded" to actionsSucceeded,
+                        "dm_reactions_saved" to dmReactionsSaved,
                         "checkpoint_advanced" to false
                     )
                 )
@@ -302,6 +409,7 @@ class AutonomyWorker(
                         catchUpPlan.actionBudget,
                     "actions_attempted" to actionsAttempted,
                     "actions_succeeded" to actionsSucceeded,
+                    "dm_reactions_saved" to dmReactionsSaved,
                     "checkpoint_advanced" to
                         (actionsAttempted > 0)
                 )
