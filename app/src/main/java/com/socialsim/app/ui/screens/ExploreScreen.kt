@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.background
@@ -10,10 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,11 +36,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
+import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.ui.components.CharacterPresenceIndicator
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 
 private val ExploreHashtagPattern =
@@ -61,6 +66,10 @@ fun ExploreScreen(
 
     val database = remember(context) {
         AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    val presenceStore = remember(context) {
+        CharacterPresenceStore(context.applicationContext)
     }
 
     val postRepository = remember(database) {
@@ -478,6 +487,8 @@ fun ExploreScreen(
                     account = account,
                     followerAccountId = selectedAccountId,
                     followRepository = followRepository,
+                    database = database,
+                    presenceStore = presenceStore,
                     isFollowing = account.id in followingIds,
                     onFollowError = {
                         statusMessage = it
@@ -659,6 +670,8 @@ private fun DiscoverAccountRow(
     account: AccountEntity,
     followerAccountId: String,
     followRepository: FollowRepository,
+    database: AppDatabase,
+    presenceStore: CharacterPresenceStore,
     isFollowing: Boolean,
     onFollowError: (String?) -> Unit,
     onOpenProfile: (String) -> Unit
@@ -715,6 +728,12 @@ private fun DiscoverAccountRow(
                     text = "@${account.username}",
                     style = MaterialTheme.typography.bodySmall,
                     color = ExploreMutedTextColor
+                )
+
+                DiscoverAccountPresence(
+                    account = account,
+                    database = database,
+                    presenceStore = presenceStore
                 )
 
                 if (account.bio.isNotBlank()) {
@@ -805,6 +824,71 @@ private fun DiscoverAccountRow(
         HorizontalDivider(
             thickness = 1.dp,
             color = ExploreDividerColor
+        )
+    }
+}
+
+/**
+ * Shows presence only for a valid, active AI account that has
+ * an active linked character.
+ *
+ * MAIN and ALT accounts are deliberately excluded before
+ * looking up any character link.
+ */
+@Composable
+private fun DiscoverAccountPresence(
+    account: AccountEntity,
+    database: AppDatabase,
+    presenceStore: CharacterPresenceStore
+) {
+    var presence by remember(account.id) {
+        mutableStateOf<CharacterPresence?>(null)
+    }
+
+    LaunchedEffect(
+        account.id,
+        account.accountType,
+        account.isActive
+    ) {
+        presence = null
+
+        // Human identities must never receive AI presence.
+        if (
+            !account.isActive ||
+            !account.accountType.equals("AI", ignoreCase = true)
+        ) {
+            return@LaunchedEffect
+        }
+
+        // Resolve the linked character using the existing
+        // Room v4 relationship table.
+        val link = database.characterAccountLinkDao()
+            .getByAccountId(account.id)
+            ?: return@LaunchedEffect
+
+        val character = database.characterDao()
+            .getById(link.characterId)
+            ?: return@LaunchedEffect
+
+        if (!character.isActive) {
+            return@LaunchedEffect
+        }
+
+        // Refresh once, then observe DataStore updates.
+        presenceStore.observePresence(character.id)
+            .onStart {
+                presenceStore.refreshPresence(character.id)
+            }
+            .collect { currentPresence ->
+                presence = currentPresence
+            }
+    }
+
+    presence?.let { currentPresence ->
+        CharacterPresenceIndicator(
+            presence = currentPresence,
+            indicatorSize = 9.dp,
+            showLabel = true
         )
     }
 }
