@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ai.autonomy
 
 import androidx.room.withTransaction
@@ -8,13 +9,16 @@ import com.socialsim.app.ai.prompt.CharacterPromptMessage
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.DirectMessageEntity
+import com.socialsim.app.data.model.CharacterPresence
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.MemoryRepository
 import kotlinx.coroutines.flow.first
 import java.util.Locale
 
 class DirectMessageAIReplyEngine(
     private val database: AppDatabase,
-    private val modelSwapper: LlamaModelSwapper
+    private val modelSwapper: LlamaModelSwapper,
+    private val presenceStore: CharacterPresenceStore
 ) {
 
     companion object {
@@ -75,6 +79,11 @@ class DirectMessageAIReplyEngine(
     ): Boolean {
 
         if (characterId.isBlank()) {
+            return false
+        }
+
+        // Away and Offline characters leave incoming messages pending.
+        if (!isAvailableToReply(characterId)) {
             return false
         }
 
@@ -432,6 +441,14 @@ class DirectMessageAIReplyEngine(
         }
 
         /*
+         * Presence may have changed while the prompt was being prepared.
+         * Do not generate an immediate reply unless the character is Active.
+         */
+        if (!isAvailableToReply(characterId)) {
+            return false
+        }
+
+        /*
          * Generate using the assigned local Social AI model.
          */
         val generated = modelSwapper.generate(
@@ -445,6 +462,12 @@ class DirectMessageAIReplyEngine(
 
         val replyText = cleanReply(generated)
             ?: return false
+
+        // If presence changed during generation, keep the incoming
+        // message pending rather than saving a reply or reply marker.
+        if (!isAvailableToReply(characterId)) {
+            return false
+        }
 
         /*
          * Recheck the character after generation. A character may
@@ -553,6 +576,17 @@ class DirectMessageAIReplyEngine(
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Immediate autonomous DM replies are allowed only while Active.
+     * Away and Offline messages remain pending and are not marked handled.
+     */
+    private suspend fun isAvailableToReply(
+        characterId: String
+    ): Boolean {
+        return presenceStore.refreshPresence(characterId) ==
+            CharacterPresence.ACTIVE
     }
 
     /**
