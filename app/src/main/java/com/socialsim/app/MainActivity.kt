@@ -5,33 +5,38 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mail
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,10 +47,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +63,7 @@ import com.socialsim.app.ai.roleplay.InvitationDecisionEngine
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.repository.AccountOnboardingRepository
 import com.socialsim.app.data.repository.AccountUnreadCount
 import com.socialsim.app.data.repository.ActiveIdentityStore
@@ -71,6 +78,9 @@ import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
 import com.socialsim.app.data.repository.UnreadCountRepository
+import com.socialsim.app.ui.components.AccountNavigationDrawer
+import com.socialsim.app.ui.components.MajorCharacterAccountItem
+import com.socialsim.app.ui.components.ProfilePicturePreview
 import com.socialsim.app.ui.components.UnreadCountBadge
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.AccountProfileScreen
@@ -82,13 +92,15 @@ import com.socialsim.app.ui.screens.ExploreScreen
 import com.socialsim.app.ui.screens.HomeScreen
 import com.socialsim.app.ui.screens.ManageScreen
 import com.socialsim.app.ui.screens.MessagesScreen
-import com.socialsim.app.ui.screens.ProfileScreen
 import com.socialsim.app.ui.screens.RelationshipManagementScreen
 import com.socialsim.app.ui.screens.RoleplaySceneScreen
 import com.socialsim.app.ui.screens.WelcomeScreen
 import com.socialsim.app.ui.theme.SocialSimTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -157,7 +169,6 @@ private enum class SocialTab(
     EXPLORE("Explore", Icons.Default.Explore),
     CREATE("Create", Icons.Default.AddCircle),
     MESSAGES("Messages", Icons.Default.Mail),
-    PROFILE("Profile", Icons.Default.Person),
     MANAGE("Manage", Icons.Default.Settings)
 }
 
@@ -175,9 +186,10 @@ private fun SocialSimApp(
     }
 
     /*
-     * One shared presence store is used by roleplay and the
-     * presence-aware UI screens. It stores presence in DataStore,
-     * not in Room.
+     * One shared presence store is used by roleplay and
+     * presence-aware UI components.
+     *
+     * Presence is stored in DataStore, not Room.
      */
     val characterPresenceStore = remember(appContext) {
         CharacterPresenceStore(appContext)
@@ -194,9 +206,121 @@ private fun SocialSimApp(
     val activeAccountId by activeIdentityStore.activeAccountId
         .collectAsState(initial = null)
 
-    val activeAccount = allAccounts.firstOrNull {
-        it.id == activeAccountId &&
-            activeIdentityStore.isSelectableIdentity(it)
+    /*
+     * Build the switchable Major Character account list.
+     *
+     * Only accounts satisfying all of these conditions are included:
+     * - Account type is AI.
+     * - Account is active.
+     * - It has a character-account link.
+     * - The linked character exists.
+     * - The linked character is active.
+     * - The linked character is a Major Character.
+     *
+     * NPC accounts and unlinked AI accounts are excluded.
+     *
+     * Presence is observed separately for each linked character.
+     */
+    val majorCharacterAccountsFlow = remember(
+        database,
+        characterPresenceStore
+    ) {
+        combine(
+            database.accountDao().getAll(),
+            database.characterAccountLinkDao().observeAll(),
+            database.characterDao().getAll()
+        ) { accounts, links, characters ->
+
+            val accountsById = accounts.associateBy {
+                it.id
+            }
+
+            val charactersById = characters.associateBy {
+                it.id
+            }
+
+            links.mapNotNull { link ->
+                val account = accountsById[link.accountId]
+                    ?: return@mapNotNull null
+
+                val character = charactersById[link.characterId]
+                    ?: return@mapNotNull null
+
+                val isValidMajorAccount =
+                    account.isActive &&
+                        account.accountType.trim().uppercase() == "AI" &&
+                        character.isActive &&
+                        character.isMajorCharacter
+
+                if (isValidMajorAccount) {
+                    MajorCharacterAccountItem(
+                        account = account,
+                        character = character,
+                        presence = com.socialsim.app.data.model.CharacterPresence.ACTIVE,
+                        imagePath = null
+                    )
+                } else {
+                    null
+                }
+            }
+        }.flatMapLatest { validatedItems ->
+
+            if (validatedItems.isEmpty()) {
+                flowOf(emptyList())
+            } else {
+                combine(
+                    validatedItems.map { item ->
+                        characterPresenceStore.observePresence(
+                            item.character.id
+                        )
+                    }
+                ) { presenceValues ->
+
+                    validatedItems.mapIndexed { index, item ->
+                        item.copy(
+                            presence = presenceValues[index]
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val majorCharacterAccounts by majorCharacterAccountsFlow
+        .collectAsState(initial = emptyList())
+
+    val majorCharacterAccountIds = remember(
+        majorCharacterAccounts
+    ) {
+        majorCharacterAccounts
+            .map { it.account.id }
+            .toSet()
+    }
+
+    /*
+     * Main and Alt accounts remain available as human identities.
+     * The validated Major Character account IDs are handled separately.
+     */
+    val humanAccounts = remember(
+        allAccounts,
+        activeIdentityStore
+    ) {
+        activeIdentityStore.selectableAccounts(allAccounts)
+    }
+
+    /*
+     * Resolve the active identity from either:
+     * - A valid Main or Alt account.
+     * - A validated Major Character AI account.
+     *
+     * An NPC account can never pass this resolution.
+     */
+    val activeAccount = allAccounts.firstOrNull { account ->
+        account.id == activeAccountId &&
+            activeIdentityStore.isSelectableIdentity(
+                account = account,
+                majorCharacterAccountIds = majorCharacterAccountIds
+            )
     }
 
     var onboardingMessage by remember {
@@ -227,9 +351,8 @@ private fun SocialSimApp(
     }
 
     /*
-     * One unread-count repository is observed by the bottom
-     * navigation. Its message count belongs to the active
-     * Main or Alt account only.
+     * One unread-count repository is observed by navigation.
+     * The count is scoped to the currently active identity.
      */
     val unreadCountRepository = remember(
         database,
@@ -324,7 +447,7 @@ private fun SocialSimApp(
 
     /*
      * The shared CharacterPresenceStore is injected here.
-     * RoleplaySceneRepository can now mark the linked AI character
+     * RoleplaySceneRepository can mark the linked AI character
      * Away when a scene starts and when another user turn is sent.
      */
     val roleplaySceneRepository = remember(
@@ -503,256 +626,402 @@ private fun SocialSimApp(
         }
     }
 
+    /*
+     * Shared tab-navigation reset behavior.
+     *
+     * This is used by both the bottom navigation and the drawer
+     * quick shortcuts so both navigation methods behave consistently.
+     */
+    fun navigateToTab(tab: SocialTab) {
+        selectedTab = tab
+        showRoleplayScene = false
+        showBackupRestore = false
+        showStorageManagement = false
+        showAccountProfile = false
+        profileAccountId = null
+        profileScreenMode = "PROFILE"
+        profileNavigationStack.clear()
+
+        if (tab != SocialTab.MESSAGES) {
+            pendingMessageRecipientId = null
+        }
+
+        if (tab != SocialTab.MANAGE) {
+            showCharacterCreator = false
+            showAIModeration = false
+            showRelationshipManagement = false
+            editingCharacterId = null
+        }
+    }
+
+    val drawerState = rememberDrawerState(
+        initialValue = DrawerValue.Closed
+    )
+
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    BackHandler(
+        enabled = drawerState.isOpen
+    ) {
+        coroutineScope.launch {
+            drawerState.close()
+        }
+    }
+
     BackHandler(
         enabled = showAccountProfile
     ) {
         closeAccountProfile()
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    /*
+     * The drawer wraps the main scaffold so the active avatar
+     * can open it from the top-left of the app.
+     */
+    AccountNavigationDrawer(
+        drawerState = drawerState,
+        humanAccounts = humanAccounts,
+        majorCharacterAccounts = majorCharacterAccounts,
+        activeAccountId = activeAccount.id,
+        activeAccountImagePath = null,
 
-        floatingActionButton = {
-            if (
-                selectedTab == SocialTab.MESSAGES &&
-                !showRoleplayScene &&
-                !showAccountProfile
-            ) {
-                FloatingActionButton(
-                    onClick = {
-                        showRoleplayScene = true
-                    }
-                ) {
-                    Text("Roleplay")
+        onAccountSelected = { account ->
+            coroutineScope.launch {
+                try {
+                    activeIdentityStore.setActiveAccount(account.id)
+                    drawerState.close()
+                } catch (exception: Exception) {
+                    onboardingMessage = exception.message
+                        ?: "The selected account could not be activated."
                 }
             }
         },
 
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                SocialTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab &&
-                            !showAccountProfile,
-                        onClick = {
-                            selectedTab = tab
-                            showRoleplayScene = false
-                            showBackupRestore = false
-                            showStorageManagement = false
-                            showAccountProfile = false
-                            profileAccountId = null
-                            profileScreenMode = "PROFILE"
-                            profileNavigationStack.clear()
-
-                            if (tab != SocialTab.MESSAGES) {
-                                pendingMessageRecipientId = null
-                            }
-
-                            if (tab != SocialTab.MANAGE) {
-                                showCharacterCreator = false
-                                showAIModeration = false
-                                showRelationshipManagement = false
-                                editingCharacterId = null
-                            }
-                        },
-                        icon = {
-                            Box {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.title
-                                )
-
-                                if (tab == SocialTab.MESSAGES) {
-                                    UnreadCountBadge(
-                                        count = activeUnreadCount.unreadMessageCount,
-                                        modifier = Modifier.align(
-                                            Alignment.TopEnd
-                                        )
-                                    )
-                                }
-                            }
-                        },
-                        label = {
-                            Text(
-                                text = tab.title,
-                                fontSize = 9.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        },
-                        alwaysShowLabel = true
+        onMajorCharacterSelected = { item ->
+            coroutineScope.launch {
+                try {
+                    activeIdentityStore.setActiveMajorCharacterAccount(
+                        accountId = item.account.id,
+                        characterAccountLinkDao =
+                            database.characterAccountLinkDao(),
+                        characterDao = database.characterDao()
                     )
+
+                    drawerState.close()
+                } catch (exception: Exception) {
+                    onboardingMessage = exception.message
+                        ?: "The Major Character account could not be activated."
                 }
             }
+        },
+
+        onProfileSelected = {
+            openAccountProfile(activeAccount.id)
+
+            coroutineScope.launch {
+                drawerState.close()
+            }
+        },
+
+        onShortcutSelected = { shortcut ->
+            val destination = when (shortcut) {
+                "HOME" -> SocialTab.HOME
+                "EXPLORE" -> SocialTab.EXPLORE
+                "CREATE" -> SocialTab.CREATE
+                "MESSAGES" -> SocialTab.MESSAGES
+                "MANAGE" -> SocialTab.MANAGE
+                else -> null
+            }
+
+            if (destination != null) {
+                navigateToTab(destination)
+            }
+
+            coroutineScope.launch {
+                drawerState.close()
+            }
+        },
+
+        onClose = {
+            coroutineScope.launch {
+                drawerState.close()
+            }
         }
-    ) { innerPadding ->
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
 
-        Box(
-            modifier = Modifier.padding(innerPadding)
-        ) {
-            when {
-                showAccountProfile && !profileAccountId.isNullOrBlank() -> {
-                    AccountProfileScreen(
-                        accountId = profileAccountId!!,
-                        activeIdentityStore = activeIdentityStore,
-                        followRepository = followRepository,
-                        postRepository = postRepository,
-                        screenMode = profileScreenMode,
-                        onBack = {
-                            closeAccountProfile()
-                        },
-                        onOpenProfile = { accountId ->
-                            openAccountProfile(accountId)
-                        },
-                        onShowConnections = { accountId, mode ->
-                            openAccountConnections(accountId, mode)
-                        },
-                        onMessageAccount = { recipientAccountId ->
-                            pendingMessageRecipientId = recipientAccountId
-
-                            showAccountProfile = false
-                            profileAccountId = null
-                            profileScreenMode = "PROFILE"
-                            profileNavigationStack.clear()
-
-                            showRoleplayScene = false
-                            selectedTab = SocialTab.MESSAGES
-                        }
-                    )
-                }
-
-                showStorageManagement -> {
-                    StorageManagementScreen(
-                        onBack = {
-                            showStorageManagement = false
-                        }
-                    )
-                }
-
-                showBackupRestore -> {
-                    BackupRestoreScreen(
-                        onBack = {
-                            showBackupRestore = false
-                        }
-                    )
-                }
-
-                showRoleplayScene -> {
-                    RoleplaySceneScreen(
-                        repository = roleplaySceneRepository,
-                        imageRepository = roleplayImageRepository,
-                        localDreamBridge = localDreamBridge,
-                        onBack = {
-                            showRoleplayScene = false
-                        }
-                    )
-                }
-
-                else -> {
-                    when (selectedTab) {
-                        SocialTab.HOME -> HomeScreen(
-                            postRepository = postRepository,
-                            activeIdentityStore = activeIdentityStore,
-                            onOpenProfile = { accountId ->
-                                openAccountProfile(accountId)
+            topBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 8.dp,
+                            end = 16.dp,
+                            top = 4.dp,
+                            bottom = 4.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                drawerState.open()
                             }
+                        }
+                    ) {
+                        ProfilePicturePreview(
+                            displayName = activeAccount.displayName,
+                            size = 38.dp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.size(8.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "SocialSim",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
                         )
 
-                        SocialTab.EXPLORE -> ExploreScreen(
+                        Text(
+                            text = "@${activeAccount.username}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+
+            floatingActionButton = {
+                if (
+                    selectedTab == SocialTab.MESSAGES &&
+                    !showRoleplayScene &&
+                    !showAccountProfile
+                ) {
+                    FloatingActionButton(
+                        onClick = {
+                            showRoleplayScene = true
+                        }
+                    ) {
+                        Text("Roleplay")
+                    }
+                }
+            },
+
+            bottomBar = {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    SocialTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab &&
+                                !showAccountProfile,
+                            onClick = {
+                                navigateToTab(tab)
+                            },
+                            icon = {
+                                Box {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.title
+                                    )
+
+                                    if (tab == SocialTab.MESSAGES) {
+                                        UnreadCountBadge(
+                                            count = activeUnreadCount.unreadMessageCount,
+                                            modifier = Modifier.align(
+                                                Alignment.TopEnd
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = tab.title,
+                                    fontSize = 9.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            },
+                            alwaysShowLabel = true
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+
+            Box(
+                modifier = Modifier.padding(innerPadding)
+            ) {
+                when {
+                    showAccountProfile &&
+                        !profileAccountId.isNullOrBlank() -> {
+
+                        AccountProfileScreen(
+                            accountId = profileAccountId!!,
+                            activeIdentityStore = activeIdentityStore,
                             followRepository = followRepository,
-                            activeIdentityStore = activeIdentityStore,
-                            onOpenProfile = { accountId ->
-                                openAccountProfile(accountId)
-                            }
-                        )
-
-                        SocialTab.CREATE -> CreateScreen(
                             postRepository = postRepository,
-                            activeIdentityStore = activeIdentityStore
-                        )
-
-                        SocialTab.MESSAGES -> MessagesScreen(
-                            repository = directMessageRepository,
-                            groupChatRepository = groupChatRepository,
-                            activeIdentityStore = activeIdentityStore,
-                            initialRecipientAccountId = pendingMessageRecipientId,
-                            onRecipientHandled = {
-                                pendingMessageRecipientId = null
+                            screenMode = profileScreenMode,
+                            onBack = {
+                                closeAccountProfile()
                             },
                             onOpenProfile = { accountId ->
                                 openAccountProfile(accountId)
+                            },
+                            onShowConnections = { accountId, mode ->
+                                openAccountConnections(accountId, mode)
+                            },
+                            onMessageAccount = { recipientAccountId ->
+                                pendingMessageRecipientId =
+                                    recipientAccountId
+
+                                showAccountProfile = false
+                                profileAccountId = null
+                                profileScreenMode = "PROFILE"
+                                profileNavigationStack.clear()
+
+                                showRoleplayScene = false
+                                selectedTab = SocialTab.MESSAGES
                             }
                         )
+                    }
 
-                        SocialTab.PROFILE -> ProfileScreen(
-                            activeIdentityStore = activeIdentityStore,
-                            activeAccountsFlow =
-                                database.accountDao().getActiveAccounts()
+                    showStorageManagement -> {
+                        StorageManagementScreen(
+                            onBack = {
+                                showStorageManagement = false
+                            }
                         )
+                    }
 
-                        SocialTab.MANAGE -> {
-                            when {
-                                showRelationshipManagement -> {
-                                    RelationshipManagementScreen(
-                                        repository = relationshipRepository,
-                                        onBack = {
-                                            showRelationshipManagement = false
-                                        }
-                                    )
+                    showBackupRestore -> {
+                        BackupRestoreScreen(
+                            onBack = {
+                                showBackupRestore = false
+                            }
+                        )
+                    }
+
+                    showRoleplayScene -> {
+                        RoleplaySceneScreen(
+                            repository = roleplaySceneRepository,
+                            imageRepository = roleplayImageRepository,
+                            localDreamBridge = localDreamBridge,
+                            onBack = {
+                                showRoleplayScene = false
+                            }
+                        )
+                    }
+
+                    else -> {
+                        when (selectedTab) {
+                            SocialTab.HOME -> HomeScreen(
+                                postRepository = postRepository,
+                                activeIdentityStore = activeIdentityStore,
+                                onOpenProfile = { accountId ->
+                                    openAccountProfile(accountId)
                                 }
+                            )
 
-                                showAIModeration -> {
-                                    AIModerationScreen(
-                                        repository = majorAIModerationRepository,
-                                        onBack = {
-                                            showAIModeration = false
-                                        }
-                                    )
+                            SocialTab.EXPLORE -> ExploreScreen(
+                                followRepository = followRepository,
+                                activeIdentityStore = activeIdentityStore,
+                                onOpenProfile = { accountId ->
+                                    openAccountProfile(accountId)
                                 }
+                            )
 
-                                showCharacterCreator -> {
-                                    CharacterCreatorScreen(
-                                        characterId = editingCharacterId,
-                                        onBack = {
-                                            showCharacterCreator = false
-                                            editingCharacterId = null
-                                        }
-                                    )
+                            SocialTab.CREATE -> CreateScreen(
+                                postRepository = postRepository,
+                                activeIdentityStore = activeIdentityStore
+                            )
+
+                            SocialTab.MESSAGES -> MessagesScreen(
+                                repository = directMessageRepository,
+                                groupChatRepository = groupChatRepository,
+                                activeIdentityStore = activeIdentityStore,
+                                initialRecipientAccountId =
+                                    pendingMessageRecipientId,
+                                onRecipientHandled = {
+                                    pendingMessageRecipientId = null
+                                },
+                                onOpenProfile = { accountId ->
+                                    openAccountProfile(accountId)
                                 }
+                            )
 
-                                else -> {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        ManageQuickActionGrid(
-                                            onOpenAIModeration = {
-                                                showAIModeration = true
-                                            },
-                                            onOpenRelationships = {
-                                                showRelationshipManagement = true
-                                            },
-                                            onOpenBackupRestore = {
-                                                showBackupRestore = true
-                                            },
-                                            onOpenStorageManagement = {
-                                                showStorageManagement = true
+                            SocialTab.MANAGE -> {
+                                when {
+                                    showRelationshipManagement -> {
+                                        RelationshipManagementScreen(
+                                            repository = relationshipRepository,
+                                            onBack = {
+                                                showRelationshipManagement = false
                                             }
                                         )
+                                    }
 
-                                        Box(
-                                            modifier = Modifier.weight(1f)
+                                    showAIModeration -> {
+                                        AIModerationScreen(
+                                            repository = majorAIModerationRepository,
+                                            onBack = {
+                                                showAIModeration = false
+                                            }
+                                        )
+                                    }
+
+                                    showCharacterCreator -> {
+                                        CharacterCreatorScreen(
+                                            characterId = editingCharacterId,
+                                            onBack = {
+                                                showCharacterCreator = false
+                                                editingCharacterId = null
+                                            }
+                                        )
+                                    }
+
+                                    else -> {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize()
                                         ) {
-                                            ManageScreen(
-                                                onOpenCharacterCreator = { characterId ->
-                                                    editingCharacterId = characterId
-                                                    showCharacterCreator = true
+                                            ManageQuickActionGrid(
+                                                onOpenAIModeration = {
+                                                    showAIModeration = true
+                                                },
+                                                onOpenRelationships = {
+                                                    showRelationshipManagement = true
+                                                },
+                                                onOpenBackupRestore = {
+                                                    showBackupRestore = true
+                                                },
+                                                onOpenStorageManagement = {
+                                                    showStorageManagement = true
                                                 }
                                             )
+
+                                            Box(
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                ManageScreen(
+                                                    onOpenCharacterCreator = { characterId ->
+                                                        editingCharacterId =
+                                                            characterId
+
+                                                        showCharacterCreator = true
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
