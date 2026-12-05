@@ -35,7 +35,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +104,8 @@ fun AccountProfileScreen(
         CharacterPresenceStore(context.applicationContext)
     }
 
+    val scope = rememberCoroutineScope()
+
     val accounts by followRepository.allAccounts
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -170,6 +171,9 @@ fun AccountProfileScreen(
         }
     }
 
+    val isHumanProfile = account?.accountType.equals("MAIN", true) ||
+        account?.accountType.equals("ALT", true)
+
     var banner by remember(accountId) {
         mutableStateOf<ProfileBanner?>(null)
     }
@@ -177,9 +181,6 @@ fun AccountProfileScreen(
     var bannerMessage by remember(accountId) {
         mutableStateOf<String?>(null)
     }
-
-    val isHumanProfile = account?.accountType.equals("MAIN", true) ||
-        account?.accountType.equals("ALT", true)
 
     LaunchedEffect(accountId, linkedCharacter?.id, isHumanProfile) {
         banner = null
@@ -203,19 +204,18 @@ fun AccountProfileScreen(
         if (selectedUri != null && isHumanProfile) {
             bannerMessage = null
 
-            val selected = selectedUri
-            rememberBannerSave(
-                selectedUri = selected,
-                accountId = accountId,
-                appearanceRepository = appearanceRepository,
-                onSaved = { saved ->
-                    banner = saved
+            scope.launch {
+                try {
+                    banner = appearanceRepository.saveAccountBanner(
+                        accountId = accountId,
+                        bannerUri = selectedUri
+                    )
                     bannerMessage = "Banner updated."
-                },
-                onError = { message ->
-                    bannerMessage = message
+                } catch (exception: Exception) {
+                    bannerMessage = exception.message
+                        ?: "SocialSim could not save this banner."
                 }
-            )
+            }
         }
     }
 
@@ -231,7 +231,6 @@ fun AccountProfileScreen(
         mutableStateOf<String?>(null)
     }
 
-    val scope = rememberCoroutineScope()
     val isOwnProfile = accountId == activeAccountId
     val isFollowing = accountId in followingIds
 
@@ -264,9 +263,7 @@ fun AccountProfileScreen(
 
             Spacer(Modifier.width(8.dp))
 
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when (screenMode.uppercase()) {
                         "FOLLOWERS" -> "Followers"
@@ -502,17 +499,17 @@ fun AccountProfileScreen(
                             )
                         }
 
-                        if (bannerMessage != null) {
+                        bannerMessage?.let {
                             Text(
-                                text = bannerMessage.orEmpty(),
+                                text = it,
                                 color = AccountProfileBlue,
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
 
-                        if (statusMessage != null) {
+                        statusMessage?.let {
                             Text(
-                                text = statusMessage.orEmpty(),
+                                text = it,
                                 color = Color(0xFFFF6B6B),
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -560,13 +557,13 @@ fun AccountProfileScreen(
                         thickness = 1.dp,
                         color = AccountProfileDivider
                     )
+                }
 
-                    item {
-                        ProfileSubTabs(
-                            selectedTab = selectedTab,
-                            onSelect = { selectedTab = it }
-                        )
-                    }
+                item {
+                    ProfileSubTabs(
+                        selectedTab = selectedTab,
+                        onSelect = { selectedTab = it }
+                    )
                 }
 
                 item {
@@ -579,32 +576,6 @@ fun AccountProfileScreen(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun rememberBannerSave(
-    selectedUri: Uri,
-    accountId: String,
-    appearanceRepository: ProfileAppearanceRepository,
-    onSaved: (ProfileBanner) -> Unit,
-    onError: (String) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(selectedUri, accountId) {
-        try {
-            onSaved(
-                appearanceRepository.saveAccountBanner(
-                    accountId = accountId,
-                    bannerUri = selectedUri
-                )
-            )
-        } catch (exception: Exception) {
-            onError(
-                exception.message ?: "SocialSim could not save this banner."
-            )
         }
     }
 }
@@ -629,9 +600,7 @@ private fun ProfileBannerHeader(
         Color(0xFF28234F) to Color(0xFF7165B5)
     )
 
-    val theme = themes[
-        (kotlin.math.abs(themeSeed) % themes.size)
-    ]
+    val theme = themes[Math.floorMod(themeSeed, themes.size)]
 
     Box(
         modifier = Modifier
@@ -795,10 +764,6 @@ private fun ProfileSubTabs(
     )
 }
 
-/**
- * Presence is displayed only for a linked, active AI character.
- * MAIN and ALT accounts are excluded.
- */
 @Composable
 private fun AccountPresenceLabel(
     account: AccountEntity,
@@ -943,12 +908,6 @@ private fun AccountProfileTimeline(
     }
 
     if (visiblePosts.isEmpty()) {
-        val emptyText = when (selectedTab) {
-            AccountProfileTab.POSTS -> "No posts yet"
-            AccountProfileTab.REPOSTS -> "No reposts yet"
-            AccountProfileTab.LIKES -> "No liked posts yet"
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -956,7 +915,11 @@ private fun AccountProfileTimeline(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = emptyText,
+                text = when (selectedTab) {
+                    AccountProfileTab.POSTS -> "No posts yet"
+                    AccountProfileTab.REPOSTS -> "No reposts yet"
+                    AccountProfileTab.LIKES -> "No liked posts yet"
+                },
                 color = Color.White,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
@@ -1006,7 +969,8 @@ private fun AccountProfilePostRow(
         originalPost = null
 
         if (isRepost && !post.quotedPostId.isNullOrBlank()) {
-            originalPost = database.postDao().getById(post.quotedPostId!!)
+            originalPost = database.postDao()
+                .getById(post.quotedPostId!!)
                 ?.takeIf { !it.isDeleted }
         }
     }
@@ -1068,10 +1032,7 @@ private fun AccountProfilePostRow(
                 text = displayContent,
                 color = Color.White,
                 style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(
-                    start = 52.dp,
-                    top = 8.dp
-                )
+                modifier = Modifier.padding(start = 52.dp, top = 8.dp)
             )
         }
     }
@@ -1080,4 +1041,4 @@ private fun AccountProfilePostRow(
         thickness = 1.dp,
         color = AccountProfileDivider
     )
-}
+} 
