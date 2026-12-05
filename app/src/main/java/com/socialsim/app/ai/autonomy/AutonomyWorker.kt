@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ai.autonomy
 
 import android.content.Context
@@ -11,6 +10,7 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
+import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -92,6 +92,9 @@ class AutonomyWorker(
 
         val presenceStore =
             CharacterPresenceStore(context)
+
+        val typingStore =
+            DirectMessageTypingStore(context)
 
         var modelSwapper: LlamaModelSwapper? = null
 
@@ -257,7 +260,8 @@ class AutonomyWorker(
                 DirectMessageAIReplyEngine(
                     database = database,
                     modelSwapper = modelSwapper,
-                    presenceStore = presenceStore
+                    presenceStore = presenceStore,
+                    typingStore = typingStore
                 )
 
             val dmReactionEngine =
@@ -714,4 +718,3 @@ class AutonomyWorker(
         }
     }
 }
- 
