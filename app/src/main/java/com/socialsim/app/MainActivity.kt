@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +57,7 @@ import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.AccountOnboardingRepository
+import com.socialsim.app.data.repository.AccountUnreadCount
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
@@ -66,6 +68,8 @@ import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
+import com.socialsim.app.data.repository.UnreadCountRepository
+import com.socialsim.app.ui.components.UnreadCountBadge
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.AccountProfileScreen
 import com.socialsim.app.ui.screens.BackupRestoreScreen
@@ -210,6 +214,40 @@ private fun SocialSimApp(
         )
         return
     }
+
+    /*
+     * One unread-count repository is observed by the bottom
+     * navigation. Its message count belongs to the active
+     * Main or Alt account only.
+     */
+    val unreadCountRepository = remember(
+        database,
+        appContext
+    ) {
+        UnreadCountRepository(
+            database = database,
+            context = appContext
+        )
+    }
+
+    val activeUnreadCountFlow = remember(
+        unreadCountRepository,
+        activeAccount.id,
+        activeAccount.username
+    ) {
+        unreadCountRepository.observeUnreadCount(
+            accountId = activeAccount.id,
+            accountHandle = activeAccount.username
+        )
+    }
+
+    val activeUnreadCount by activeUnreadCountFlow.collectAsState(
+        initial = AccountUnreadCount(
+            accountId = activeAccount.id,
+            unreadMessageCount = 0,
+            unreadNotificationCount = 0
+        )
+    )
 
     val modelAssignmentStore = remember(appContext) {
         ModelAssignmentStore(appContext)
@@ -502,10 +540,21 @@ private fun SocialSimApp(
                             }
                         },
                         icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.title
-                            )
+                            Box {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.title
+                                )
+
+                                if (tab == SocialTab.MESSAGES) {
+                                    UnreadCountBadge(
+                                        count = activeUnreadCount.unreadMessageCount,
+                                        modifier = Modifier.align(
+                                            Alignment.TopEnd
+                                        )
+                                    )
+                                }
+                            }
                         },
                         label = {
                             Text(
