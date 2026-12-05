@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ai.autonomy
 
 import android.content.Context
@@ -15,12 +16,13 @@ import kotlinx.coroutines.flow.first
 /**
  * Executes bounded autonomous AI actions.
  *
- * The catch-up checkpoint is advanced only after all
- * scheduled action attempts have completed successfully.
+ * Includes:
+ * - Personalized social actions.
+ * - Direct-message emoji reactions.
+ * - Media-aware comments using photo/video metadata and captions.
  *
- * AI direct-message reactions are evaluated after each
- * character's scheduled action, using the character's
- * assigned social model and personality context.
+ * The catch-up checkpoint advances only after scheduled actions
+ * complete successfully.
  */
 class AutonomyWorker(
     appContext: Context,
@@ -58,6 +60,7 @@ class AutonomyWorker(
                         "actions_attempted" to 0,
                         "actions_succeeded" to 0,
                         "dm_reactions_saved" to 0,
+                        "media_reactions_saved" to 0,
                         "checkpoint_advanced" to false
                     )
                 )
@@ -81,7 +84,6 @@ class AutonomyWorker(
             for (character in characters) {
 
                 if (!character.isActive) continue
-
                 if (character.isPaused) continue
 
                 val characterEnabled =
@@ -127,13 +129,14 @@ class AutonomyWorker(
                         "actions_attempted" to 0,
                         "actions_succeeded" to 0,
                         "dm_reactions_saved" to 0,
+                        "media_reactions_saved" to 0,
                         "checkpoint_advanced" to false
                     )
                 )
             }
 
             // -------------------------------------------------
-            // 4. CREATE THE SHARED MODEL SWAPPER
+            // 4. CREATE SHARED MODEL ENGINES
             // -------------------------------------------------
 
             val assignmentStore =
@@ -151,8 +154,14 @@ class AutonomyWorker(
                     modelSwapper = modelSwapper
                 )
 
-            val reactionEngine =
+            val dmReactionEngine =
                 DirectMessageAIReactionEngine(
+                    database = database,
+                    modelSwapper = modelSwapper
+                )
+
+            val mediaReactionEngine =
+                MediaAwarePostReactionEngine(
                     database = database,
                     modelSwapper = modelSwapper
                 )
@@ -164,13 +173,14 @@ class AutonomyWorker(
             var actionsAttempted = 0
             var actionsSucceeded = 0
             var dmReactionsSaved = 0
+            var mediaReactionsSaved = 0
 
             val actionBudget =
                 catchUpPlan.actionBudget
 
             for (index in 0 until actionBudget) {
 
-                // Check global pause again before every action.
+                // Recheck global pause before every action.
                 settings =
                     settingsStore.settings.first()
 
@@ -184,6 +194,7 @@ class AutonomyWorker(
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
                             "dm_reactions_saved" to dmReactionsSaved,
+                            "media_reactions_saved" to mediaReactionsSaved,
                             "checkpoint_advanced" to false
                         )
                     )
@@ -196,7 +207,6 @@ class AutonomyWorker(
                         index % eligibleCharacterIds.size
                     ]
 
-                // Recheck the character's current database state.
                 val character =
                     database.characterDao()
                         .getById(characterId)
@@ -206,7 +216,6 @@ class AutonomyWorker(
                     continue
                 }
 
-                // Recheck the individual autonomy setting.
                 val characterEnabled =
                     settingsStore
                         .characterAutonomyEnabled(characterId)
@@ -216,8 +225,7 @@ class AutonomyWorker(
                     continue
                 }
 
-                // A character may have been paused while the
-                // previous character's model was generating.
+                // Recheck global pause before model generation.
                 settings =
                     settingsStore.settings.first()
 
@@ -231,6 +239,7 @@ class AutonomyWorker(
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
                             "dm_reactions_saved" to dmReactionsSaved,
+                            "media_reactions_saved" to mediaReactionsSaved,
                             "checkpoint_advanced" to false
                         )
                     )
@@ -238,9 +247,10 @@ class AutonomyWorker(
 
                 actionsAttempted++
 
-                // A successful Result means the engine completed
-                // its action decision, including a legitimate NONE.
-                // A failed Result must prevent checkpoint advancement.
+                // -------------------------------------------------
+                // 5A. NORMAL AUTONOMOUS SOCIAL ACTION
+                // -------------------------------------------------
+
                 val actionResult =
                     actionEngine.performOneAction(characterId)
                         .getOrElse { exception ->
@@ -252,14 +262,9 @@ class AutonomyWorker(
                 }
 
                 // -------------------------------------------------
-                // 5A. CHECK FOR AN INCOMING HUMAN DM
+                // 5B. RECHECK GLOBAL AUTONOMY
                 // -------------------------------------------------
 
-                /*
-                 * Recheck global autonomy after the action.
-                 * Do not begin a reaction if the user paused
-                 * the simulation while the action was generating.
-                 */
                 settings =
                     settingsStore.settings.first()
 
@@ -273,15 +278,16 @@ class AutonomyWorker(
                             "actions_attempted" to actionsAttempted,
                             "actions_succeeded" to actionsSucceeded,
                             "dm_reactions_saved" to dmReactionsSaved,
+                            "media_reactions_saved" to mediaReactionsSaved,
                             "checkpoint_advanced" to false
                         )
                     )
                 }
 
-                /*
-                 * Recheck the character's current state and
-                 * individual autonomy setting before reacting.
-                 */
+                // -------------------------------------------------
+                // 5C. CHECK CHARACTER ELIGIBILITY
+                // -------------------------------------------------
+
                 val latestCharacter =
                     database.characterDao()
                         .getById(characterId)
@@ -299,21 +305,14 @@ class AutonomyWorker(
 
                     if (reactionAutonomyEnabled) {
 
+                        // -----------------------------------------
+                        // 5D. DIRECT-MESSAGE EMOJI REACTION
+                        // -----------------------------------------
+
                         try {
 
-                            /*
-                             * The reaction engine:
-                             * - finds the newest unprocessed incoming
-                             *   human message for this character;
-                             * - uses the character's assigned social
-                             *   model and personality context;
-                             * - chooses an approved emoji or NONE;
-                             * - saves the decision as a hidden
-                             *   reaction event in the existing
-                             *   direct_messages table.
-                             */
                             val reactionSaved =
-                                reactionEngine
+                                dmReactionEngine
                                     .reactToLatestIncomingMessage(
                                         characterId
                                     )
@@ -325,22 +324,76 @@ class AutonomyWorker(
                         } catch (
                             exception: CancellationException
                         ) {
-                            // WorkManager cancellation must remain
-                            // cancellation, not a swallowed error.
                             throw exception
 
                         } catch (_: Exception) {
-                            /*
-                             * A reaction failure must not invalidate
-                             * an otherwise successful autonomy action.
-                             * A later cycle may retry the reaction.
-                             */
+                            // A DM reaction failure does not invalidate
+                            // the character's completed social action.
+                        }
+
+                        // -----------------------------------------
+                        // 5E. MEDIA-AWARE POST REACTION
+                        // -----------------------------------------
+
+                        /*
+                         * Recheck global and individual autonomy after
+                         * the DM reaction model call. The user may have
+                         * paused the simulation during generation.
+                         */
+
+                        val mediaSettings =
+                            settingsStore.settings.first()
+
+                        val mediaCharacter =
+                            database.characterDao()
+                                .getById(characterId)
+
+                        if (
+                            mediaSettings.isEnabled &&
+                            mediaCharacter != null &&
+                            mediaCharacter.isActive &&
+                            !mediaCharacter.isPaused
+                        ) {
+
+                            val mediaAutonomyEnabled =
+                                settingsStore
+                                    .characterAutonomyEnabled(characterId)
+                                    .first()
+
+                            if (mediaAutonomyEnabled) {
+
+                                try {
+
+                                    val mediaReactionSaved =
+                                        mediaReactionEngine
+                                            .reactToRelevantMediaPost(
+                                                characterId
+                                            )
+
+                                    if (mediaReactionSaved) {
+                                        mediaReactionsSaved++
+                                    }
+
+                                } catch (
+                                    exception: CancellationException
+                                ) {
+                                    throw exception
+
+                                } catch (_: Exception) {
+                                    /*
+                                     * A media reaction failure does
+                                     * not invalidate an otherwise
+                                     * successful autonomy action.
+                                     * A later cycle can try again.
+                                     */
+                                }
+                            }
                         }
                     }
                 }
 
                 // -------------------------------------------------
-                // 5B. NOTIFY ABOUT AUTONOMOUS ACTIVITY
+                // 5F. NOTIFY ABOUT NORMAL AUTONOMOUS ACTIVITY
                 // -------------------------------------------------
 
                 if (
@@ -377,6 +430,7 @@ class AutonomyWorker(
                         "actions_attempted" to actionsAttempted,
                         "actions_succeeded" to actionsSucceeded,
                         "dm_reactions_saved" to dmReactionsSaved,
+                        "media_reactions_saved" to mediaReactionsSaved,
                         "checkpoint_advanced" to false
                     )
                 )
@@ -386,8 +440,6 @@ class AutonomyWorker(
             // 7. COMMIT THE CATCH-UP CHECKPOINT
             // -------------------------------------------------
 
-            // No checkpoint advancement occurs before this point.
-            // Any thrown action error above causes a retry instead.
             if (actionsAttempted > 0) {
                 catchUpSimulator.completeCycle()
             }
@@ -410,6 +462,7 @@ class AutonomyWorker(
                     "actions_attempted" to actionsAttempted,
                     "actions_succeeded" to actionsSucceeded,
                     "dm_reactions_saved" to dmReactionsSaved,
+                    "media_reactions_saved" to mediaReactionsSaved,
                     "checkpoint_advanced" to
                         (actionsAttempted > 0)
                 )
@@ -421,16 +474,15 @@ class AutonomyWorker(
             // Do not advance the checkpoint.
             throw exception
 
-        } catch (exception: Exception) {
+        } catch (_: Exception) {
 
-            // A failed action leaves the previous checkpoint intact.
-            // WorkManager can retry the cycle.
+            // A failed normal action leaves the previous checkpoint
+            // intact so WorkManager can retry the cycle.
             return Result.retry()
 
         } finally {
 
             // Release the active model when this worker finishes.
-            // The next worker can load whichever role it needs.
             try {
                 modelSwapper?.shutdown()
             } catch (_: Exception) {
@@ -439,3 +491,4 @@ class AutonomyWorker(
         }
     }
 }
+ 
