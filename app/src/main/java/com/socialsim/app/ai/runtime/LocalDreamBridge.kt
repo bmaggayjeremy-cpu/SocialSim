@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ai.runtime
 
 import android.graphics.Bitmap
@@ -19,9 +20,19 @@ data class LocalDreamStatus(
 class LocalDreamBridge {
 
     companion object {
-        private const val BASE_URL = "http://127.0.0.1:8081"
-        private const val CONNECT_TIMEOUT = 3000
-        private const val READ_TIMEOUT = 30000
+        private const val PRIMARY_BASE_URL =
+            "http://127.0.0.1:8081"
+
+        private const val FALLBACK_BASE_URL =
+            "http://localhost:8081"
+
+        private const val CONNECT_TIMEOUT = 5000
+        private const val HEALTH_READ_TIMEOUT = 5000
+
+        private const val GENERATION_READ_TIMEOUT = 0
+
+        private const val HEALTH_PROMPT =
+            "SocialSim connection test"
     }
 
     private val mutableStatus =
@@ -30,71 +41,169 @@ class LocalDreamBridge {
     val status: StateFlow<LocalDreamStatus> =
         mutableStatus.asStateFlow()
 
+    /**
+     * Checks whether Local Dream's actual model backend is responding.
+     *
+     * Local Dream starts its HTTP backend after a model has been
+     * selected. The documented POST /tokenize endpoint is used
+     * instead of relying on an undocumented health endpoint.
+     *
+     * Both loopback addresses are attempted:
+     * 1. 127.0.0.1
+     * 2. localhost
+     */
     suspend fun checkHealth(): Boolean =
         withContext(Dispatchers.IO) {
 
-            val connection =
-                (URL("$BASE_URL/tokenize").openConnection()
-                    as HttpURLConnection)
+            val baseUrls = listOf(
+                PRIMARY_BASE_URL,
+                FALLBACK_BASE_URL
+            )
 
-            try {
-                connection.requestMethod = "POST"
-                connection.connectTimeout = CONNECT_TIMEOUT
-                connection.readTimeout = READ_TIMEOUT
-                connection.doOutput = true
-                connection.setRequestProperty(
-                    "Content-Type",
-                    "application/json"
-                )
+            val errors = mutableListOf<String>()
 
-                val body = JSONObject()
-                    .put("prompt", "SocialSim connection test")
-                    .toString()
+            for (baseUrl in baseUrls) {
 
-                connection.outputStream.use {
-                    it.write(body.toByteArray(Charsets.UTF_8))
-                }
+                var connection: HttpURLConnection? = null
 
-                if (connection.responseCode !in 200..299) {
-                    throw IllegalStateException(
-                        "Local Dream did not accept the health check."
+                try {
+                    connection =
+                        (URL("$baseUrl/tokenize").openConnection()
+                            as HttpURLConnection)
+
+                    connection.requestMethod = "POST"
+                    connection.connectTimeout = CONNECT_TIMEOUT
+                    connection.readTimeout = HEALTH_READ_TIMEOUT
+                    connection.doOutput = true
+                    connection.doInput = true
+                    connection.useCaches = false
+                    connection.instanceFollowRedirects = false
+
+                    connection.setRequestProperty(
+                        "Content-Type",
+                        "application/json; charset=utf-8"
                     )
-                }
 
-                val response =
-                    connection.inputStream.bufferedReader().use {
-                        it.readText()
+                    connection.setRequestProperty(
+                        "Accept",
+                        "application/json"
+                    )
+
+                    val body = JSONObject()
+                        .put("prompt", HEALTH_PROMPT)
+                        .toString()
+                        .toByteArray(Charsets.UTF_8)
+
+                    connection.outputStream.use { output ->
+                        output.write(body)
+                        output.flush()
                     }
 
-                val json = JSONObject(response)
+                    val responseCode = connection.responseCode
 
-                if (!json.has("count") || !json.has("max_length")) {
-                    throw IllegalStateException(
-                        "Local Dream returned an unexpected health response."
+                    val responseText =
+                        if (responseCode in 200..299) {
+                            connection.inputStream
+                                .bufferedReader()
+                                .use { it.readText() }
+                        } else {
+                            connection.errorStream
+                                ?.bufferedReader()
+                                ?.use { it.readText() }
+                                .orEmpty()
+                        }
+
+                    if (responseCode !in 200..299) {
+                        throw IllegalStateException(
+                            "HTTP $responseCode from $baseUrl/tokenize" +
+                                if (responseText.isNotBlank()) {
+                                    ": ${responseText.take(300)}"
+                                } else {
+                                    ""
+                                }
+                        )
+                    }
+
+                    val json = try {
+                        JSONObject(responseText)
+                    } catch (exception: Exception) {
+                        throw IllegalStateException(
+                            "Local Dream returned invalid JSON from /tokenize.",
+                            exception
+                        )
+                    }
+
+                    if (
+                        !json.has("count") ||
+                        !json.has("max_length")
+                    ) {
+                        throw IllegalStateException(
+                            "Local Dream responded, but its /tokenize response " +
+                                "did not contain count and max_length."
+                        )
+                    }
+
+                    val tokenCount = json.optInt("count", -1)
+                    val maximumLength = json.optInt("max_length", -1)
+
+                    if (
+                        tokenCount < 0 ||
+                        maximumLength < 1
+                    ) {
+                        throw IllegalStateException(
+                            "Local Dream returned invalid token information."
+                        )
+                    }
+
+                    mutableStatus.value = LocalDreamStatus(
+                        isReady = true,
+                        message =
+                            "Local Dream is connected and responding. " +
+                                "Backend: $baseUrl"
+                    )
+
+                    return@withContext true
+
+                } catch (exception: Exception) {
+
+                    val reason = exception.message
+                        ?: exception.javaClass.simpleName
+
+                    errors.add("$baseUrl: $reason")
+
+                } finally {
+                    connection?.disconnect()
+                }
+            }
+
+            mutableStatus.value = LocalDreamStatus(
+                isReady = false,
+                message = buildString {
+                    append("Local Dream connection failed.")
+
+                    if (errors.isNotEmpty()) {
+                        append("\n")
+                        append(errors.joinToString("\n"))
+                    }
+
+                    append(
+                        "\n\nCheck that Local Dream is open, " +
+                            "a model is loaded, and its backend " +
+                            "is listening on port 8081."
                     )
                 }
+            )
 
-                mutableStatus.value = LocalDreamStatus(
-                    isReady = true,
-                    message = "Local Dream is active and responding."
-                )
-
-                true
-
-            } catch (exception: Exception) {
-
-                mutableStatus.value = LocalDreamStatus(
-                    isReady = false,
-                    message = "Waiting for Local Dream"
-                )
-
-                false
-
-            } finally {
-                connection.disconnect()
-            }
+            false
         }
 
+    /**
+     * Generates an image through Local Dream's documented
+     * Server-Sent Events generation endpoint.
+     *
+     * The complete event stream is consumed until a complete
+     * image is returned or an error occurs.
+     */
     suspend fun generateImage(
         prompt: String,
         negativePrompt: String = "",
@@ -112,7 +221,11 @@ class LocalDreamBridge {
             )
         }
 
-        if (steps < 1 || size < 64 || cfg <= 0f) {
+        if (
+            steps < 1 ||
+            size < 64 ||
+            cfg <= 0f
+        ) {
             return@withContext Result.failure(
                 IllegalArgumentException(
                     "Invalid image generation settings."
@@ -121,19 +234,21 @@ class LocalDreamBridge {
         }
 
         val connection =
-            (URL("$BASE_URL/generate").openConnection()
+            (URL("$PRIMARY_BASE_URL/generate").openConnection()
                 as HttpURLConnection)
 
         try {
 
             connection.requestMethod = "POST"
             connection.connectTimeout = CONNECT_TIMEOUT
-            connection.readTimeout = 0
+            connection.readTimeout = GENERATION_READ_TIMEOUT
             connection.doOutput = true
+            connection.doInput = true
+            connection.useCaches = false
 
             connection.setRequestProperty(
                 "Content-Type",
-                "application/json"
+                "application/json; charset=utf-8"
             )
 
             connection.setRequestProperty(
@@ -157,16 +272,22 @@ class LocalDreamBridge {
                 it.write(
                     request.toString().toByteArray(Charsets.UTF_8)
                 )
+                it.flush()
             }
 
-            if (connection.responseCode !in 200..299) {
+            val responseCode = connection.responseCode
+
+            if (responseCode !in 200..299) {
+
                 val errorMessage =
                     connection.errorStream
                         ?.bufferedReader()
                         ?.use { it.readText() }
-                        ?: "Local Dream returned HTTP ${connection.responseCode}."
+                        ?: "Local Dream returned HTTP $responseCode."
 
-                throw IllegalStateException(errorMessage)
+                throw IllegalStateException(
+                    errorMessage.take(1000)
+                )
             }
 
             var completedBitmap: Bitmap? = null
@@ -181,18 +302,27 @@ class LocalDreamBridge {
                         continue
                     }
 
-                    val data = line.substringAfter("data:").trim()
+                    val data = line
+                        .substringAfter("data:")
+                        .trim()
 
                     if (data.isEmpty()) {
                         continue
                     }
 
-                    val event = JSONObject(data)
+                    val event = try {
+                        JSONObject(data)
+                    } catch (exception: Exception) {
+                        throw IllegalStateException(
+                            "Local Dream returned an invalid SSE event.",
+                            exception
+                        )
+                    }
 
                     when (event.optString("type")) {
 
                         "progress" -> {
-                            // Progress previews are disabled in this request.
+                            // Progress previews are disabled.
                         }
 
                         "error" -> {
@@ -255,7 +385,8 @@ class LocalDreamBridge {
 
             mutableStatus.value = LocalDreamStatus(
                 isReady = false,
-                message = "Waiting for Local Dream"
+                message = "Image generation failed: " +
+                    (exception.message ?: "Unknown error.")
             )
 
             Result.failure(exception)
@@ -265,21 +396,31 @@ class LocalDreamBridge {
         }
     }
 
+    /**
+     * Converts Local Dream's raw RGB byte array into an Android Bitmap.
+     */
     private fun rawRgbToBitmap(
         base64Image: String,
         width: Int,
         height: Int
     ): Bitmap {
 
-        require(width <= 4096 && height <= 4096) {
+        require(
+            width in 1..4096 &&
+                height in 1..4096
+        ) {
             "Generated image dimensions are too large."
+        }
+
+        val expectedBytes =
+            width.toLong() * height.toLong() * 3L
+
+        require(expectedBytes <= Int.MAX_VALUE) {
+            "Generated image is too large to process."
         }
 
         val rgbBytes =
             Base64.decode(base64Image, Base64.DEFAULT)
-
-        val expectedBytes =
-            width.toLong() * height.toLong() * 3L
 
         require(rgbBytes.size.toLong() == expectedBytes) {
             "Local Dream returned an incomplete RGB image."
