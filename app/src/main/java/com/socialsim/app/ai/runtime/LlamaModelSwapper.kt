@@ -15,9 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -61,11 +59,9 @@ class LlamaModelSwapper(
 
     private val closed = AtomicBoolean(false)
 
-    private val mutableStatus =
-        MutableStateFlow(LlamaRuntimeStatus())
-
+    // Every swapper observes the same process-wide runtime status.
     val status: StateFlow<LlamaRuntimeStatus> =
-        mutableStatus.asStateFlow()
+        LlamaRuntimeStatusHub.status
 
     private var activeModelHandle = 0L
     private var activeModelRole: ModelRole? = null
@@ -644,12 +640,13 @@ class LlamaModelSwapper(
         modelName: String? = null
     ) {
 
-        mutableStatus.value =
+        LlamaRuntimeStatusHub.publish(
             LlamaRuntimeStatus(
                 state = state,
                 message = message,
                 activeModelName = modelName
             )
+        )
     }
 
     private fun defaultThreadCount(): Int {
