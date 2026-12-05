@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ai.runtime
 
 import android.app.ActivityManager
@@ -18,6 +19,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 import java.io.File
 import java.io.FileOutputStream
@@ -40,6 +43,26 @@ class LlamaModelSwapper(
         private const val MODEL_RAM_MULTIPLIER = 1.15
         private const val DEFAULT_CONTEXT_SIZE = 2048
         private const val MAX_DEFAULT_THREADS = 4
+
+        /*
+         * Every LlamaModelSwapper instance in this app process
+         * shares this lock and this one active native model handle.
+         *
+         * The lock protects loading, generation, and unloading.
+         * It must remain held for the entire native generation call
+         * so another swapper cannot replace or unload its model.
+         */
+        private val nativeModelMutex = Mutex()
+
+        /*
+         * These fields describe the one process-wide native model.
+         * They may only be read or changed while nativeModelMutex
+         * is held.
+         */
+        private var activeModelHandle = 0L
+        private var activeModelRole: ModelRole? = null
+        private var activeModelPath: String? = null
+        private var activeModelName: String? = null
     }
 
     private val appContext = context.applicationContext
@@ -54,6 +77,13 @@ class LlamaModelSwapper(
     private val workerScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /*
+     * Request queues remain instance-local.
+     *
+     * The process-wide mutex above serializes native model access
+     * between these queues, including foreground and background
+     * LlamaModelSwapper instances.
+     */
     private val requestQueue =
         Channel<SwapRequest>(Channel.UNLIMITED)
 
@@ -62,11 +92,6 @@ class LlamaModelSwapper(
     // Every swapper observes the same process-wide runtime status.
     val status: StateFlow<LlamaRuntimeStatus> =
         LlamaRuntimeStatusHub.status
-
-    private var activeModelHandle = 0L
-    private var activeModelRole: ModelRole? = null
-    private var activeModelPath: String? = null
-    private var activeModelName: String? = null
 
     private sealed class SwapRequest {
 
@@ -216,7 +241,14 @@ class LlamaModelSwapper(
                 is SwapRequest.Unload -> {
 
                     try {
-                        unloadActiveModelInternal()
+                        /*
+                         * Explicit unload is also process-wide.
+                         * It waits until any active generation finishes.
+                         */
+                        nativeModelMutex.withLock {
+                            unloadActiveModelInternal()
+                        }
+
                         request.completion.complete(Unit)
 
                     } catch (exception: Exception) {
@@ -229,7 +261,14 @@ class LlamaModelSwapper(
                 is SwapRequest.Shutdown -> {
 
                     try {
-                        unloadActiveModelInternal()
+                        /*
+                         * Shutdown releases the shared native model
+                         * only after any other swapper finishes using it.
+                         */
+                        nativeModelMutex.withLock {
+                            unloadActiveModelInternal()
+                        }
+
                         request.completion.complete(Unit)
 
                     } catch (exception: Exception) {
@@ -248,117 +287,144 @@ class LlamaModelSwapper(
         request: SwapRequest.Generate
     ): String {
 
-        try {
+        /*
+         * IMPORTANT:
+         *
+         * The mutex covers the complete model operation:
+         * assignment lookup, model switching, native loading,
+         * native generation, and runtime status updates.
+         *
+         * No other LlamaModelSwapper instance can load, generate
+         * with, or unload the native model until this block exits.
+         */
+        return nativeModelMutex.withLock {
 
-            val assignments =
-                assignmentStore.assignments.first()
+            try {
 
-            val assignment =
-                assignments[request.role]
-                    ?: throw IllegalStateException(
-                        "No model has been assigned to " +
-                            "${request.role.displayName}."
+                val assignments =
+                    assignmentStore.assignments.first()
+
+                val assignment =
+                    assignments[request.role]
+                        ?: throw IllegalStateException(
+                            "No model has been assigned to " +
+                                "${request.role.displayName}."
+                        )
+
+                val expectedModelPath =
+                    File(
+                        File(modelDirectory, request.role.name),
+                        "model.gguf"
+                    ).absolutePath
+
+                /*
+                 * The active handle is shared across all swapper
+                 * instances. Switch roles only while holding the
+                 * process-wide native model lock.
+                 */
+                if (
+                    activeModelHandle != 0L &&
+                    (
+                        activeModelRole != request.role ||
+                        activeModelPath != expectedModelPath
+                    )
+                ) {
+                    unloadActiveModelInternal()
+                }
+
+                if (!LlamaCppBridge.isAvailable()) {
+
+                    updateStatus(
+                        LlamaRuntimeState.LIBRARY_LOADING,
+                        "Initializing the local AI runtime..."
                     )
 
-            val expectedModelPath =
-                File(
-                    File(modelDirectory, request.role.name),
-                    "model.gguf"
-                ).absolutePath
+                    LlamaCppBridge.initialize().getOrThrow()
+                }
 
-            if (
-                activeModelHandle != 0L &&
-                (
-                    activeModelRole != request.role ||
-                    activeModelPath != expectedModelPath
-                )
-            ) {
-                unloadActiveModelInternal()
-            }
+                if (activeModelHandle == 0L) {
 
-            if (!LlamaCppBridge.isAvailable()) {
-
-                updateStatus(
-                    LlamaRuntimeState.LIBRARY_LOADING,
-                    "Initializing the local AI runtime..."
-                )
-
-                LlamaCppBridge.initialize().getOrThrow()
-            }
-
-            if (activeModelHandle == 0L) {
-
-                updateStatus(
-                    LlamaRuntimeState.LOADING_MODEL,
-                    "Preparing ${assignment.displayName}..."
-                )
-
-                val localModelFile =
-                    copyModelIntoPrivateStorage(
-                        role = request.role,
-                        sourceUri = Uri.parse(assignment.fileUri),
-                        expectedSize = assignment.fileSizeBytes
+                    updateStatus(
+                        LlamaRuntimeState.LOADING_MODEL,
+                        "Preparing ${assignment.displayName}..."
                     )
 
-                checkAvailableMemory(localModelFile.length())
+                    val localModelFile =
+                        copyModelIntoPrivateStorage(
+                            role = request.role,
+                            sourceUri = Uri.parse(assignment.fileUri),
+                            expectedSize = assignment.fileSizeBytes
+                        )
 
-                val handle =
-                    LlamaCppBridge.loadModel(
-                        absoluteModelPath =
-                            localModelFile.absolutePath,
-                        contextSize = request.contextSize,
-                        threadCount = request.threadCount
-                    )
+                    checkAvailableMemory(localModelFile.length())
 
-                if (handle == 0L) {
-                    throw IllegalStateException(
-                        "Native llama.cpp could not load the selected model."
+                    val handle =
+                        LlamaCppBridge.loadModel(
+                            absoluteModelPath =
+                                localModelFile.absolutePath,
+                            contextSize = request.contextSize,
+                            threadCount = request.threadCount
+                        )
+
+                    if (handle == 0L) {
+                        throw IllegalStateException(
+                            "Native llama.cpp could not load the selected model."
+                        )
+                    }
+
+                    /*
+                     * Publish the new shared handle only after
+                     * native loading has succeeded.
+                     */
+                    activeModelHandle = handle
+                    activeModelRole = request.role
+                    activeModelPath = localModelFile.absolutePath
+                    activeModelName = assignment.displayName
+
+                    updateStatus(
+                        LlamaRuntimeState.MODEL_LOADED,
+                        "${assignment.displayName} is loaded and ready.",
+                        assignment.displayName
                     )
                 }
 
-                activeModelHandle = handle
-                activeModelRole = request.role
-                activeModelPath = localModelFile.absolutePath
-                activeModelName = assignment.displayName
+                updateStatus(
+                    LlamaRuntimeState.GENERATING,
+                    "Generating a response...",
+                    activeModelName
+                )
+
+                /*
+                 * Keep nativeModelMutex held for this entire call.
+                 * Another swapper cannot unload or replace this handle
+                 * until native generation has returned.
+                 */
+                val response =
+                    LlamaCppBridge.generate(
+                        modelHandle = activeModelHandle,
+                        prompt = request.prompt,
+                        maxTokens = request.maxTokens
+                    )
 
                 updateStatus(
                     LlamaRuntimeState.MODEL_LOADED,
-                    "${assignment.displayName} is loaded and ready.",
-                    assignment.displayName
+                    "${activeModelName ?: "Model"} is ready.",
+                    activeModelName
                 )
+
+                response
+
+            } catch (exception: Exception) {
+
+                updateStatus(
+                    LlamaRuntimeState.ERROR,
+                    exception.message
+                        ?: "An AI runtime error occurred.",
+                    activeModelName
+                )
+
+                throw exception
             }
-
-            updateStatus(
-                LlamaRuntimeState.GENERATING,
-                "Generating a response...",
-                activeModelName
-            )
-
-            val response =
-                LlamaCppBridge.generate(
-                    modelHandle = activeModelHandle,
-                    prompt = request.prompt,
-                    maxTokens = request.maxTokens
-                )
-
-            updateStatus(
-                LlamaRuntimeState.MODEL_LOADED,
-                "${activeModelName ?: "Model"} is ready.",
-                activeModelName
-            )
-
-            return response
-
-        } catch (exception: Exception) {
-
-            updateStatus(
-                LlamaRuntimeState.ERROR,
-                exception.message
-                    ?: "An AI runtime error occurred.",
-                activeModelName
-            )
-
-            throw exception
         }
     }
 
@@ -589,6 +655,12 @@ class LlamaModelSwapper(
         }
     }
 
+    /*
+     * This method must only be called while nativeModelMutex
+     * is held. It intentionally does not acquire the mutex itself,
+     * because processGeneration may already hold it while switching
+     * from one model role to another.
+     */
     private fun unloadActiveModelInternal() {
 
         if (activeModelHandle == 0L) {
@@ -611,6 +683,11 @@ class LlamaModelSwapper(
 
             LlamaCppBridge.unloadModel(handleToUnload)
 
+            /*
+             * Clear the shared state only after native unloading
+             * succeeds. If unloading throws, preserve the handle
+             * information rather than pretending it was released.
+             */
             activeModelHandle = 0L
             activeModelRole = null
             activeModelPath = null
@@ -656,3 +733,4 @@ class LlamaModelSwapper(
         ).coerceIn(1, MAX_DEFAULT_THREADS)
     }
 }
+ 
