@@ -1,3 +1,4 @@
+
 package com.socialsim.app.data
 
 import android.content.Context
@@ -36,39 +37,23 @@ import com.socialsim.app.data.entity.*
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun accountDao(): AccountDao
-
     abstract fun characterDao(): CharacterDao
-
     abstract fun characterAccountLinkDao(): CharacterAccountLinkDao
-
     abstract fun characterSnapshotDao(): CharacterSnapshotDao
-
     abstract fun memoryDao(): MemoryDao
-
     abstract fun relationshipDao(): RelationshipDao
-
     abstract fun postDao(): PostDao
-
     abstract fun postInteractionDao(): PostInteractionDao
-
+    abstract fun notificationInteractionDao(): NotificationInteractionDao
     abstract fun followDao(): FollowDao
-
     abstract fun pollDao(): PollDao
-
     abstract fun pollOptionDao(): PollOptionDao
-
     abstract fun pollVoteDao(): PollVoteDao
-
     abstract fun conversationDao(): ConversationDao
-
     abstract fun conversationParticipantDao(): ConversationParticipantDao
-
     abstract fun directMessageDao(): DirectMessageDao
-
     abstract fun storyDao(): StoryDao
-
     abstract fun mediaReferenceDao(): MediaReferenceDao
-
     abstract fun activityLogDao(): ActivityLogDao
 
     companion object {
@@ -167,16 +152,11 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
 
                 createCharacterAccountLinkTable(db)
-
                 backfillCharacterAccounts(db)
-
                 createCharacterAutoLinkTrigger(db)
             }
         }
 
-        /**
-         * Creates the permanent one-to-one character/account link table.
-         */
         private fun createCharacterAccountLinkTable(
             db: SupportSQLiteDatabase
         ) {
@@ -209,14 +189,6 @@ abstract class AppDatabase : RoomDatabase() {
             )
         }
 
-        /**
-         * One-time migration for characters that already exist.
-         *
-         * If an AI account has exactly the same username as a character,
-         * it is reused. Otherwise, a new AI account is created.
-         *
-         * Existing Main and Alt accounts are never adopted.
-         */
         private fun backfillCharacterAccounts(
             db: SupportSQLiteDatabase
         ) {
@@ -286,13 +258,6 @@ abstract class AppDatabase : RoomDatabase() {
             )
         }
 
-        /**
-         * Automatically creates an AI account and link whenever
-         * a new character row is inserted.
-         *
-         * This also covers imported characters because imports
-         * are saved through the same character database table.
-         */
         private fun createCharacterAutoLinkTrigger(
             db: SupportSQLiteDatabase
         ) {
@@ -383,15 +348,10 @@ abstract class AppDatabase : RoomDatabase() {
                     .addCallback(
                         object : RoomDatabase.Callback() {
 
-                            /**
-                             * Fresh installations do not run migrations.
-                             * Install the trigger after Room creates the tables.
-                             */
                             override fun onCreate(
                                 db: SupportSQLiteDatabase
                             ) {
                                 super.onCreate(db)
-
                                 createCharacterAutoLinkTrigger(db)
                             }
                         }
@@ -399,7 +359,6 @@ abstract class AppDatabase : RoomDatabase() {
                     .build()
 
                 INSTANCE = instance
-
                 instance
             }
         }
