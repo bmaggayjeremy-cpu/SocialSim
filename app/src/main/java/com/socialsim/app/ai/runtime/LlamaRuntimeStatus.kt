@@ -17,3 +17,24 @@ data class LlamaRuntimeStatus(
     val message: String = "AI runtime is not initialized.",
     val activeModelName: String? = null
 )
+
+/**
+ * Process-wide observable status shared by every LlamaModelSwapper.
+ *
+ * Manage observes actual runtime updates instead of creating an
+ * unrelated idle model swapper just to display runtime information.
+ */
+object LlamaRuntimeStatusHub {
+
+    private val mutableStatus =
+        kotlinx.coroutines.flow.MutableStateFlow(
+            LlamaRuntimeStatus()
+        )
+
+    val status: kotlinx.coroutines.flow.StateFlow<LlamaRuntimeStatus> =
+        mutableStatus
+
+    internal fun publish(value: LlamaRuntimeStatus) {
+        mutableStatus.value = value
+    }
+}
