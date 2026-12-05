@@ -1,3 +1,4 @@
+
 package com.socialsim.app.data.repository
 
 import com.socialsim.app.ai.model.ModelRole
@@ -33,7 +34,8 @@ data class RoleplaySceneTurn(
 class RoleplaySceneRepository(
     private val database: AppDatabase,
     private val promptBuilder: CharacterPromptBuilder,
-    private val modelSwapper: LlamaModelSwapper
+    private val modelSwapper: LlamaModelSwapper,
+    private val presenceStore: CharacterPresenceStore? = null
 ) {
 
     private val activityLogDao = database.activityLogDao()
@@ -44,6 +46,7 @@ class RoleplaySceneRepository(
         private const val TURN_TYPE = "ROLEPLAY_TURN"
         private const val TURN_FORMAT = "SOCIALSIM_ROLEPLAY_TURN"
         private const val MAX_RECENT_TURNS = 12
+        private const val ROLEPLAY_AWAY_WINDOW_HOURS = 12L
     }
 
     fun observeSessions(): Flow<List<RoleplaySessionSummary>> {
@@ -106,6 +109,7 @@ class RoleplaySceneRepository(
         val session = getSession(sessionId)
 
         validateCharacter(session)
+        markRoleplayAway(session.characterId)
 
         val existingTurns = observeTurns(sessionId).first()
 
@@ -143,6 +147,7 @@ class RoleplaySceneRepository(
         val session = getSession(sessionId)
 
         val character = validateCharacter(session)
+        markRoleplayAway(character.id)
 
         val userTurn = RoleplaySceneTurn(
             id = UUID.randomUUID().toString(),
@@ -165,6 +170,23 @@ class RoleplaySceneRepository(
             session = session,
             recentTurns = recentTurns,
             openingScene = false
+        )
+    }
+
+    /**
+     * Keeps an actively roleplayed character Away for up to 12 hours.
+     * Each roleplay turn refreshes this window. The sleep schedule still
+     * takes priority inside CharacterPresenceStore.
+     *
+     * The store is optional for compatibility with the current
+     * MainActivity constructor call. MainActivity must pass the shared
+     * CharacterPresenceStore to enable this behavior at runtime.
+     */
+    private suspend fun markRoleplayAway(characterId: String) {
+        presenceStore?.setAwayUntil(
+            characterId = characterId,
+            untilEpochMillis = System.currentTimeMillis() +
+                ROLEPLAY_AWAY_WINDOW_HOURS * 60L * 60_000L
         )
     }
 
