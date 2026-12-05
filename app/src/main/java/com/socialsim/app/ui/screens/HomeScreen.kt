@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ui.screens
 
 import android.graphics.BitmapFactory
@@ -57,6 +56,8 @@ import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.UnreadCountRepository
+import com.socialsim.app.ui.components.UnreadCountBadge
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
@@ -94,6 +95,36 @@ fun HomeScreen(
     val notificationRepository = remember(database) {
         NotificationRepository(database)
     }
+
+    /*
+     * This repository observes notifications for the currently
+     * selected Main/Alt account. It is also used when marking
+     * notifications as read from the Home notification button.
+     */
+    val unreadCountRepository = remember(database, context) {
+        UnreadCountRepository(
+            database = database,
+            context = context.applicationContext
+        )
+    }
+
+    val unreadNotificationsFlow = remember(
+        unreadCountRepository,
+        selectedAccountId,
+        activeAccount?.username
+    ) {
+        if (selectedAccountId.isNotBlank()) {
+            unreadCountRepository.observeUnreadNotificationCount(
+                accountId = selectedAccountId,
+                accountHandle = activeAccount?.username.orEmpty()
+            )
+        } else {
+            flowOf(0)
+        }
+    }
+
+    val unreadNotificationCount by unreadNotificationsFlow
+        .collectAsStateWithLifecycle(initialValue = 0)
 
     var showNotifications by rememberSaveable {
         mutableStateOf(false)
@@ -190,15 +221,32 @@ fun HomeScreen(
                         )
                     }
 
-                    IconButton(
-                        onClick = {
-                            showNotifications = true
+                    Box {
+                        IconButton(
+                            onClick = {
+                                /*
+                                 * Mark only this active account's
+                                 * notification stream as read.
+                                 */
+                                unreadCountRepository.markNotificationsRead(
+                                    selectedAccountId
+                                )
+
+                                showNotifications = true
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = "Open notifications",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Notifications,
-                            contentDescription = "Open notifications",
-                            tint = MaterialTheme.colorScheme.primary
+
+                        UnreadCountBadge(
+                            count = unreadNotificationCount,
+                            modifier = Modifier.align(
+                                Alignment.TopEnd
+                            )
                         )
                     }
                 }
@@ -900,4 +948,3 @@ private fun formatRelativePostDate(
         DateUtils.MINUTE_IN_MILLIS
     ).toString()
 }
- 
