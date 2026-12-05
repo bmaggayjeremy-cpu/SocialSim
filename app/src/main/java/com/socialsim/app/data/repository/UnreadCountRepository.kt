@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 
@@ -44,16 +45,6 @@ class UnreadCountRepository(
     private val notificationReadFlows =
         mutableMapOf<String, MutableStateFlow<Long>>()
 
-    /**
-     * Observes unread messages for one account.
-     *
-     * Only DIRECT conversations are included.
-     * Messages sent by the account itself are excluded.
-     * Deleted messages and internal reaction records are excluded.
-     *
-     * The existing ConversationParticipantEntity.lastReadAt field
-     * determines whether an incoming message is unread.
-     */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeUnreadConversations(
         accountId: String
@@ -124,13 +115,6 @@ class UnreadCountRepository(
         }
     }
 
-    /**
-     * Observes the number of unread in-app notifications
-     * belonging to one account.
-     *
-     * Notification read timestamps are stored separately for
-     * each Main or Alt account using SharedPreferences.
-     */
     fun observeUnreadNotificationCount(
         accountId: String,
         accountHandle: String
@@ -156,10 +140,6 @@ class UnreadCountRepository(
         }
     }
 
-    /**
-     * Observes the combined unread message and notification
-     * counts for one account.
-     */
     fun observeUnreadCount(
         accountId: String,
         accountHandle: String
@@ -193,10 +173,6 @@ class UnreadCountRepository(
         }
     }
 
-    /**
-     * Observes unread totals for every active Main and Alt account.
-     * AI accounts are deliberately excluded.
-     */
     fun observeUnreadCounts(
         accounts: List<AccountEntity>
     ): Flow<Map<String, AccountUnreadCount>> {
@@ -231,10 +207,7 @@ class UnreadCountRepository(
     }
 
     /**
-     * Marks one conversation as read for the specified account.
-     *
-     * This updates only that account's participant record.
-     * Other participants retain their own unread state.
+     * Marks one conversation as read for this account only.
      */
     suspend fun markConversationRead(
         conversationId: String,
@@ -245,15 +218,14 @@ class UnreadCountRepository(
             return
         }
 
-        val participant = database
+        val participants = database
             .conversationParticipantDao()
             .getParticipants(conversationId)
-            .let { flow ->
-                kotlinx.coroutines.flow.first(flow)
-            }
-            .firstOrNull {
-                it.accountId == accountId
-            } ?: return
+            .first()
+
+        val participant = participants.firstOrNull { participant ->
+            participant.accountId == accountId
+        } ?: return
 
         val now = System.currentTimeMillis()
 
@@ -268,10 +240,7 @@ class UnreadCountRepository(
     }
 
     /**
-     * Marks the current account's in-app notifications as read.
-     *
-     * This does not delete notifications.
-     * It does not affect another account's read timestamp.
+     * Marks this account's in-app notifications as read.
      */
     fun markNotificationsRead(accountId: String) {
 
@@ -299,11 +268,6 @@ class UnreadCountRepository(
 
                 val key = notificationReadKey(accountId)
 
-                /*
-                 * On the first installation of unread tracking,
-                 * start at the current time instead of treating
-                 * every old notification as newly unread.
-                 */
                 val initialTimestamp = if (
                     preferences.contains(key)
                 ) {
@@ -350,3 +314,4 @@ class UnreadCountRepository(
             "socialsim_unread_tracking"
     }
 }
+ 
