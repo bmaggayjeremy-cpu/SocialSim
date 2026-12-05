@@ -1,7 +1,10 @@
+
 package com.socialsim.app.ui.screens
 
-import android.text.format.DateUtils
 import android.graphics.BitmapFactory
+import android.text.format.DateUtils
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -40,15 +44,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.model.FeedPost
-import com.socialsim.app.data.repository.FeedComment
-import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.FollowRepository
+import com.socialsim.app.data.repository.PostRepository
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -271,9 +278,18 @@ private fun FeedPostCard(
         initialValue = null
     )
 
-    val mediaBitmap = remember(mediaUri) {
-        mediaUri?.let { path ->
-            BitmapFactory.decodeFile(path)
+    val isVideo = remember(mediaUri, post.postType) {
+        post.postType.equals("VIDEO", true) ||
+            mediaUri?.let(::isVideoFile) == true
+    }
+
+    val mediaBitmap = remember(mediaUri, isVideo) {
+        if (isVideo) {
+            null
+        } else {
+            mediaUri?.let { path ->
+                BitmapFactory.decodeFile(path)
+            }
         }
     }
 
@@ -350,23 +366,43 @@ private fun FeedPostCard(
             )
         }
 
-        mediaBitmap?.let { bitmap ->
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Post image",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .clip(RoundedCornerShape(14.dp)),
-                contentScale = ContentScale.Fit
-            )
+        if (!mediaUri.isNullOrBlank()) {
+            if (isVideo) {
+                VideoPostPlayer(
+                    videoPath = mediaUri!!
+                )
+            } else if (mediaBitmap != null) {
+                Image(
+                    bitmap = mediaBitmap.asImageBitmap(),
+                    contentDescription = "Photo attached to post",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Text(
+                    "This photo could not be displayed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        Text(
-            text = post.postType,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (post.postType.equals("IMAGE", true)) {
+            Text(
+                "Photo",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (post.postType.equals("VIDEO", true)) {
+            Text(
+                "Video",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -436,6 +472,59 @@ private fun FeedPostCard(
     HorizontalDivider(
         thickness = 1.dp,
         color = MaterialTheme.colorScheme.outlineVariant
+    )
+}
+
+@Composable
+private fun VideoPostPlayer(
+    videoPath: String
+) {
+    val context = LocalContext.current
+
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(250.dp)
+            .clip(RoundedCornerShape(14.dp)),
+        factory = { viewContext ->
+            val videoView = VideoView(viewContext)
+
+            val mediaController = MediaController(viewContext)
+            mediaController.setAnchorView(videoView)
+
+            videoView.setMediaController(mediaController)
+            videoView.setVideoPath(videoPath)
+            videoView.tag = videoPath
+
+            videoView.setOnPreparedListener { mediaPlayer ->
+                mediaPlayer.isLooping = false
+            }
+
+            videoView
+        },
+        update = { videoView ->
+            if (videoView.tag != videoPath) {
+                videoView.tag = videoPath
+                videoView.setVideoPath(videoPath)
+            }
+        }
+    )
+}
+
+private fun isVideoFile(path: String): Boolean {
+    val extension = File(path)
+        .extension
+        .lowercase(Locale.ROOT)
+
+    return extension in setOf(
+        "mp4",
+        "m4v",
+        "mov",
+        "3gp",
+        "3gpp",
+        "webm",
+        "mkv",
+        "avi"
     )
 }
 
