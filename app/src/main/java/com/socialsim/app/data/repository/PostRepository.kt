@@ -1,3 +1,4 @@
+
 package com.socialsim.app.data.repository
 
 import com.socialsim.app.data.dao.AccountDao
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 data class FeedComment(
     val post: PostEntity,
@@ -68,6 +70,25 @@ class PostRepository(
         accountId: String
     ): Flow<List<PostEntity>> {
         return postDao.getForAccount(accountId)
+    }
+
+    fun repostsForAccount(
+        accountId: String
+    ): Flow<List<PostEntity>> {
+        return postDao.getForAccount(accountId).map { posts ->
+            posts.filter { post ->
+                post.postType.equals(
+                    "REPOST",
+                    ignoreCase = true
+                ) && post.quotedPostId != null
+            }
+        }
+    }
+
+    fun likedPostsForAccount(
+        accountId: String
+    ): Flow<List<PostEntity>> {
+        return interactionDao.getLikedPostsForAccount(accountId)
     }
 
     fun mediaUriForPost(
@@ -213,6 +234,62 @@ class PostRepository(
         interactionDao.toggleLike(
             postId = postId,
             accountId = accountId
+        )
+    }
+
+    // -----------------------------
+    // REPOSTS
+    // -----------------------------
+
+    suspend fun repost(
+        postId: String,
+        accountId: String,
+        characterId: String?
+    ): Boolean {
+        require(accountDao.getById(accountId) != null) {
+            "The selected account no longer exists."
+        }
+
+        if (characterId != null) {
+            require(characterDao.getById(characterId) != null) {
+                "The selected character no longer exists."
+            }
+        }
+
+        val originalPost = postDao.getById(postId)
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
+
+        require(!originalPost.isDeleted) {
+            "This post is no longer available."
+        }
+
+        require(originalPost.parentPostId == null) {
+            "Comments and replies cannot be reposted."
+        }
+
+        require(
+            !originalPost.postType.equals(
+                "REPOST",
+                ignoreCase = true
+            )
+        ) {
+            "A repost entry cannot be reposted again."
+        }
+
+        val repostEntry = PostEntity(
+            authorAccountId = accountId,
+            authorCharacterId = characterId,
+            content = "",
+            postType = "REPOST",
+            quotedPostId = originalPost.id,
+            visibility = originalPost.visibility
+        )
+
+        return interactionDao.insertRepostAndUpdateCount(
+            repost = repostEntry,
+            originalPostId = originalPost.id
         )
     }
 
