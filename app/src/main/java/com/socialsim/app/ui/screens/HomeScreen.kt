@@ -22,8 +22,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
@@ -51,6 +55,7 @@ import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.FollowRepository
+import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.PostRepository
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -75,6 +80,36 @@ fun HomeScreen(
 
     val database = remember(context) {
         AppDatabase.getDatabase(context.applicationContext)
+    }
+
+    val accounts by database.accountDao()
+        .getAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val activeAccount = accounts.firstOrNull {
+        it.id == selectedAccountId &&
+            activeIdentityStore.isSelectableIdentity(it)
+    }
+
+    val notificationRepository = remember(database) {
+        NotificationRepository(database)
+    }
+
+    var showNotifications by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    if (showNotifications) {
+        NotificationsScreen(
+            accountId = selectedAccountId,
+            accountHandle = activeAccount?.username.orEmpty(),
+            repository = notificationRepository,
+            onBack = {
+                showNotifications = false
+            },
+            onOpenProfile = onOpenProfile
+        )
+        return
     }
 
     val followRepository = remember(database) {
@@ -131,10 +166,42 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                ScreenHeading(
-                    title = "Home",
-                    subtitle = "Your SocialSim world"
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Home",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+
+                        Spacer(
+                            modifier = Modifier.height(5.dp)
+                        )
+
+                        Text(
+                            text = "Your SocialSim world",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            showNotifications = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = "Open notifications",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
 
                 Text(
                     text = if (selectedAccountId.isBlank()) {
@@ -833,3 +900,4 @@ private fun formatRelativePostDate(
         DateUtils.MINUTE_IN_MILLIS
     ).toString()
 }
+ 
