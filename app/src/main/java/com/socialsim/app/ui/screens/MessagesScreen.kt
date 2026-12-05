@@ -1,6 +1,7 @@
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +46,10 @@ import java.util.Date
 fun MessagesScreen(
     repository: DirectMessageRepository,
     groupChatRepository: GroupChatRepository,
-    activeIdentityStore: ActiveIdentityStore
+    activeIdentityStore: ActiveIdentityStore,
+    initialRecipientAccountId: String? = null,
+    onRecipientHandled: () -> Unit = {},
+    onOpenProfile: (String) -> Unit = {}
 ) {
     var selectedSection by remember { mutableStateOf("DIRECT") }
 
@@ -103,7 +107,10 @@ fun MessagesScreen(
 
             else -> DirectMessagesContent(
                 repository = repository,
-                activeIdentityStore = activeIdentityStore
+                activeIdentityStore = activeIdentityStore,
+                initialRecipientAccountId = initialRecipientAccountId,
+                onRecipientHandled = onRecipientHandled,
+                onOpenProfile = onOpenProfile
             )
         }
     }
@@ -112,7 +119,10 @@ fun MessagesScreen(
 @Composable
 private fun DirectMessagesContent(
     repository: DirectMessageRepository,
-    activeIdentityStore: ActiveIdentityStore
+    activeIdentityStore: ActiveIdentityStore,
+    initialRecipientAccountId: String?,
+    onRecipientHandled: () -> Unit,
+    onOpenProfile: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
@@ -186,16 +196,6 @@ private fun DirectMessagesContent(
         ?.trim()
         ?.equals("AI", ignoreCase = true) == true
 
-    /*
-     * IMPORTANT:
-     *
-     * The active account ID is part of the remember key.
-     * When switching between MAIN and ALT, Compose creates
-     * a new message stream for the newly active identity.
-     *
-     * The repository also verifies that this account is a
-     * participant before returning any conversation messages.
-     */
     val messagesFlow = remember(
         selectedConversationId,
         activeAccountId
@@ -221,7 +221,51 @@ private fun DirectMessagesContent(
     )
 
     /*
-     * Switching identities clears the currently selected
+     * A profile's Message button supplies a recipient account ID.
+     * The conversation is opened using the currently active Main/Alt
+     * identity. The repository validates that identity before creating
+     * or opening the conversation.
+     */
+    LaunchedEffect(
+        initialRecipientAccountId,
+        activeAccountId
+    ) {
+        val recipientId = initialRecipientAccountId
+        val senderId = activeAccountId
+
+        if (
+            recipientId.isNullOrBlank() ||
+            senderId.isNullOrBlank()
+        ) {
+            return@LaunchedEffect
+        }
+
+        try {
+            selectedSection = "DIRECT"
+
+            selectedConversationId =
+                repository.openOrCreateDirectConversation(
+                    senderAccountId = senderId,
+                    recipientAccountId = recipientId
+                )
+
+            selectedRecipientId = recipientId
+            messageText = ""
+            invitationActivity = ""
+            invitationLocation = ""
+            showInvitationForm = false
+            statusMessage = ""
+        } catch (exception: Exception) {
+            selectedConversationId = null
+            statusMessage = exception.message
+                ?: "Could not open this direct conversation."
+        } finally {
+            onRecipientHandled()
+        }
+    }
+
+    /*
+     * Switching identities clears the previous identity's selected
      * conversation and any unsent message or invitation.
      */
     LaunchedEffect(activeAccountId) {
@@ -372,6 +416,9 @@ private fun DirectMessagesContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable {
+                                account?.id?.let(onOpenProfile)
+                            }
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -384,7 +431,11 @@ private fun DirectMessagesContent(
                         )
 
                         Column(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    account?.id?.let(onOpenProfile)
+                                },
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
@@ -432,7 +483,12 @@ private fun DirectMessagesContent(
                 )
 
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            selectedConversation?.otherAccount?.id
+                                ?.let(onOpenProfile)
+                        },
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
@@ -507,7 +563,11 @@ private fun DirectMessagesContent(
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        sender?.id?.let(onOpenProfile)
+                                    },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
