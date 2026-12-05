@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -20,10 +21,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,11 +42,13 @@ import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.model.ModelFileInfo
 import com.socialsim.app.ai.model.ModelFileValidator
 import com.socialsim.app.ai.model.ModelRole
-import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LlamaRuntimeState
+import com.socialsim.app.ai.runtime.LlamaRuntimeStatusHub
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
+import com.socialsim.app.data.repository.AutonomySettings
+import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.data.repository.CharacterRepository
 import com.socialsim.app.data.repository.CharacterSnapshotRepository
 import kotlinx.coroutines.Dispatchers
@@ -80,11 +83,8 @@ fun ManageScreen(
         ModelAssignmentStore(context)
     }
 
-    val swapper = remember(context) {
-        LlamaModelSwapper(
-            context = context,
-            assignmentStore = assignmentStore
-        )
+    val autonomySettingsStore = remember(context) {
+        AutonomySettingsStore(context)
     }
 
     val localDream = remember {
@@ -114,7 +114,13 @@ fun ManageScreen(
         initial = emptyMap()
     )
 
-    val runtimeStatus by swapper.status.collectAsState()
+    val autonomySettings by autonomySettingsStore.settings.collectAsState(
+        initial = AutonomySettings()
+    )
+
+    // This is shared by the actual app and background model swappers.
+    // ManageScreen no longer creates an unrelated idle model swapper.
+    val runtimeStatus by LlamaRuntimeStatusHub.status.collectAsState()
 
     val localDreamStatus by localDream.status.collectAsState()
 
@@ -235,14 +241,6 @@ fun ManageScreen(
         }
     }
 
-    DisposableEffect(swapper) {
-        onDispose {
-            scope.launch {
-                swapper.shutdown()
-            }
-        }
-    }
-
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -294,6 +292,7 @@ fun ManageScreen(
                     .forEach { character ->
                         CharacterManagementCard(
                             character = character,
+                            autonomySettingsStore = autonomySettingsStore,
                             onEdit = {
                                 onOpenCharacterCreator(character.id)
                             },
@@ -364,7 +363,7 @@ fun ManageScreen(
                                         "Checking assigned model..."
 
                                     validation.isValidGguf ->
-                                        "GGUF file validated."
+                                        "✓ READY — GGUF passed validation. It loads only when needed."
 
                                     else ->
                                         validation.validationMessage
@@ -523,13 +522,13 @@ fun ManageScreen(
                 ) {
                     if (allRequiredModelsReady) {
                         Text(
-                            text = "Required models passed file validation.",
+                            text = "READY — all three required GGUF files passed validation.",
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium
                         )
 
                         Text(
-                            text = "The model-assignment safety gate is clear. Autonomy controls will be implemented in a later phase.",
+                            text = "All required model files are accessible. Models are loaded into RAM only when an AI task needs them.",
                             style = MaterialTheme.typography.bodyMedium
                         )
 
@@ -541,9 +540,234 @@ fun ManageScreen(
                         )
 
                         Text(
-                            text = "Major Character Social AI, NPC Social AI, and Roleplay AI must each have an accessible, validated GGUF file before the safety gate can clear.",
+                            text = "Assign and validate the Major Character Social AI, NPC Social AI, and Roleplay AI GGUF files before enabling autonomy.",
                             style = MaterialTheme.typography.bodyMedium
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Global Autonomy",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (autonomySettings.isEnabled) {
+                                    "Enabled — background character activity is allowed."
+                                } else {
+                                    "Disabled — characters will not run autonomous actions."
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Switch(
+                            checked = autonomySettings.isEnabled,
+                            enabled = autonomySettings.isEnabled || allRequiredModelsReady,
+                            onCheckedChange = { enabled ->
+                                scope.launch {
+                                    autonomySettingsStore.setGlobalEnabled(enabled)
+                                }
+                            }
+                        )
+                    }
+
+                    if (!allRequiredModelsReady && !autonomySettings.isEnabled) {
+                        Text(
+                            text = "Global Autonomy stays locked until all three required GGUF files are validated.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Autonomy interval: ${autonomySettings.intervalMinutes} minutes"
+                            )
+                            Text(
+                                "How often background autonomy is scheduled.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        autonomySettingsStore.setIntervalMinutes(
+                                            (
+                                                autonomySettings.intervalMinutes - 15
+                                            ).coerceAtLeast(
+                                                AutonomySettingsStore.MIN_INTERVAL_MINUTES
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = autonomySettings.intervalMinutes >
+                                    AutonomySettingsStore.MIN_INTERVAL_MINUTES
+                            ) {
+                                Text("−")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        autonomySettingsStore.setIntervalMinutes(
+                                            (
+                                                autonomySettings.intervalMinutes + 15
+                                            ).coerceAtMost(
+                                                AutonomySettingsStore.MAX_INTERVAL_MINUTES
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = autonomySettings.intervalMinutes <
+                                    AutonomySettingsStore.MAX_INTERVAL_MINUTES
+                            ) {
+                                Text("+")
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Offline catch-up")
+                            Text(
+                                "Simulate limited activity from time spent away.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Switch(
+                            checked = autonomySettings.catchUpEnabled,
+                            onCheckedChange = { enabled ->
+                                scope.launch {
+                                    autonomySettingsStore.setCatchUpEnabled(enabled)
+                                }
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Maximum catch-up: ${autonomySettings.maxCatchUpHours} hours"
+                            )
+                            Text(
+                                "Maximum offline time considered per cycle.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        autonomySettingsStore.setMaxCatchUpHours(
+                                            (
+                                                autonomySettings.maxCatchUpHours - 1
+                                            ).coerceAtLeast(
+                                                AutonomySettingsStore.MIN_CATCH_UP_HOURS
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = autonomySettings.maxCatchUpHours >
+                                    AutonomySettingsStore.MIN_CATCH_UP_HOURS
+                            ) {
+                                Text("−")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        autonomySettingsStore.setMaxCatchUpHours(
+                                            (
+                                                autonomySettings.maxCatchUpHours + 1
+                                            ).coerceAtMost(
+                                                AutonomySettingsStore.MAX_CATCH_UP_HOURS
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = autonomySettings.maxCatchUpHours <
+                                    AutonomySettingsStore.MAX_CATCH_UP_HOURS
+                            ) {
+                                Text("+")
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Maximum actions per cycle: ${autonomySettings.maxActionsPerCycle}"
+                            )
+                            Text(
+                                "Limits how many autonomous actions can run in one cycle.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        autonomySettingsStore.setMaxActionsPerCycle(
+                                            (
+                                                autonomySettings.maxActionsPerCycle - 1
+                                            ).coerceAtLeast(
+                                                AutonomySettingsStore.MIN_ACTIONS_PER_CYCLE
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = autonomySettings.maxActionsPerCycle >
+                                    AutonomySettingsStore.MIN_ACTIONS_PER_CYCLE
+                            ) {
+                                Text("−")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        autonomySettingsStore.setMaxActionsPerCycle(
+                                            (
+                                                autonomySettings.maxActionsPerCycle + 1
+                                            ).coerceAtMost(
+                                                AutonomySettingsStore.MAX_ACTIONS_PER_CYCLE
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = autonomySettings.maxActionsPerCycle <
+                                    AutonomySettingsStore.MAX_ACTIONS_PER_CYCLE
+                            ) {
+                                Text("+")
+                            }
+                        }
                     }
 
                     requiredRoles.forEach { role ->
@@ -671,6 +895,7 @@ fun ManageScreen(
 @Composable
 private fun CharacterManagementCard(
     character: CharacterEntity,
+    autonomySettingsStore: AutonomySettingsStore,
     onEdit: () -> Unit,
     onReset: () -> Unit
 ) {
@@ -702,13 +927,18 @@ private fun CharacterManagementCard(
 
             Text(
                 text = if (character.isPaused) {
-                    "Paused"
+                    "Paused in character settings"
                 } else if (character.isActive) {
-                    "Active"
+                    "Active character"
                 } else {
-                    "Inactive"
+                    "Inactive character"
                 },
                 style = MaterialTheme.typography.bodySmall
+            )
+
+            CharacterAutonomyControl(
+                character = character,
+                settingsStore = autonomySettingsStore
             )
 
             OutlinedButton(
@@ -725,5 +955,58 @@ private fun CharacterManagementCard(
                 Text("Reset to Original Snapshot")
             }
         }
+    }
+}
+
+@Composable
+private fun CharacterAutonomyControl(
+    character: CharacterEntity,
+    settingsStore: AutonomySettingsStore
+) {
+    val enabled by settingsStore
+        .characterAutonomyEnabled(character.id)
+        .collectAsState(initial = true)
+
+    val scope = rememberCoroutineScope()
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Individual Autonomy",
+                style = MaterialTheme.typography.bodyMedium
+            )
+
+            Text(
+                text = when {
+                    !character.isActive ->
+                        "Character is inactive; the worker will skip it."
+
+                    character.isPaused ->
+                        "Character is paused; this setting will not override that pause."
+
+                    enabled ->
+                        "This character may act autonomously when global autonomy is on."
+
+                    else ->
+                        "Autonomous actions are disabled for this character."
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        Switch(
+            checked = enabled,
+            onCheckedChange = { checked ->
+                scope.launch {
+                    settingsStore.setCharacterAutonomyEnabled(
+                        character.id,
+                        checked
+                    )
+                }
+            }
+        )
     }
 }
