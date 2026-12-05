@@ -1,5 +1,7 @@
+
 package com.socialsim.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,14 +39,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.entity.AccountEntity
+import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.ActiveIdentityStore
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageReactionRepository
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.GroupChatRepository
 import com.socialsim.app.data.repository.UnreadCountRepository
+import com.socialsim.app.ui.components.CharacterPresenceIndicator
 import com.socialsim.app.ui.components.DirectMessageBubble
 import com.socialsim.app.ui.components.DirectMessageDateSeparator
 import com.socialsim.app.ui.components.UnreadCountBadge
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -84,18 +91,14 @@ fun MessagesScreen(
         ) {
             if (selectedSection == "DIRECT") {
                 Button(
-                    onClick = {
-                        selectedSection = "DIRECT"
-                    },
+                    onClick = { selectedSection = "DIRECT" },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Direct")
                 }
             } else {
                 OutlinedButton(
-                    onClick = {
-                        selectedSection = "DIRECT"
-                    },
+                    onClick = { selectedSection = "DIRECT" },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Direct")
@@ -104,18 +107,14 @@ fun MessagesScreen(
 
             if (selectedSection == "GROUPS") {
                 Button(
-                    onClick = {
-                        selectedSection = "GROUPS"
-                    },
+                    onClick = { selectedSection = "GROUPS" },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Groups")
                 }
             } else {
                 OutlinedButton(
-                    onClick = {
-                        selectedSection = "GROUPS"
-                    },
+                    onClick = { selectedSection = "GROUPS" },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Groups")
@@ -157,6 +156,10 @@ private fun DirectMessagesContent(
         AppDatabase.getDatabase(context.applicationContext)
     }
 
+    val presenceStore = remember(context) {
+        CharacterPresenceStore(context.applicationContext)
+    }
+
     val reactionRepository = remember(database) {
         DirectMessageReactionRepository(database)
     }
@@ -177,11 +180,12 @@ private fun DirectMessagesContent(
     )
 
     val activeAccount = activeAccounts.firstOrNull {
-        it.id == activeAccountId
+        it.id == activeAccountId &&
+            it.accountType.trim().uppercase() in setOf("MAIN", "ALT")
     }
 
     val recipients = activeAccounts.filter {
-        it.id != activeAccountId
+        it.id != activeAccountId && it.isActive
     }
 
     val conversationsFlow = remember(activeAccountId) {
@@ -255,8 +259,9 @@ private fun DirectMessagesContent(
         it.conversation.id == selectedConversationId
     }
 
-    val isAIConversation = selectedConversation
-        ?.otherAccount
+    val otherAccount = selectedConversation?.otherAccount
+
+    val isAIConversation = otherAccount
         ?.accountType
         ?.trim()
         ?.equals("AI", ignoreCase = true) == true
@@ -319,8 +324,6 @@ private fun DirectMessagesContent(
 
     /*
      * Mark only this account's conversation as read when it is opened.
-     * The repository validates membership and updates that account's
-     * lastReadAt timestamp. The other participant is unaffected.
      */
     LaunchedEffect(selectedConversationId, activeAccountId) {
         val conversationId = selectedConversationId
@@ -413,7 +416,7 @@ private fun DirectMessagesContent(
                     colors = CardDefaults.cardColors(
                         containerColor = MessagesInputSurface
                     ),
-                    border = androidx.compose.foundation.BorderStroke(
+                    border = BorderStroke(
                         1.dp,
                         MessagesDividerColor
                     )
@@ -558,6 +561,15 @@ private fun DirectMessagesContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+
+                            if (account != null) {
+                                AccountPresenceControls(
+                                    account = account,
+                                    database = database,
+                                    presenceStore = presenceStore,
+                                    showWakeUp = true
+                                )
+                            }
                         }
 
                         UnreadCountBadge(count = unreadCount)
@@ -578,8 +590,7 @@ private fun DirectMessagesContent(
         } else {
             /*
              * Conversation header.
-             * The other participant is centered visually, with Back
-             * kept at the right side.
+             * Presence and Wake Up appear only for a verified AI account.
              */
             Box(
                 modifier = Modifier.fillMaxWidth()
@@ -588,35 +599,41 @@ private fun DirectMessagesContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            selectedConversation?.otherAccount?.id
-                                ?.let(onOpenProfile)
+                            otherAccount?.id?.let(onOpenProfile)
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     SocialAvatar(
-                        displayName = selectedConversation
-                            ?.otherAccount
-                            ?.displayName ?: "Conversation",
-                        accountId = selectedConversation?.otherAccount?.id,
+                        displayName = otherAccount?.displayName
+                            ?: "Conversation",
+                        accountId = otherAccount?.id,
                         size = 48.dp
                     )
 
                     Text(
-                        selectedConversation
-                            ?.otherAccount
-                            ?.displayName ?: "Direct conversation",
+                        otherAccount?.displayName
+                            ?: "Direct conversation",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White
                     )
 
                     Text(
-                        selectedConversation
-                            ?.otherAccount
-                            ?.let { "@${it.username}" } ?: "",
+                        otherAccount?.let {
+                            "@${it.username}"
+                        } ?: "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (otherAccount != null) {
+                        AccountPresenceControls(
+                            account = otherAccount,
+                            database = database,
+                            presenceStore = presenceStore,
+                            showWakeUp = true
+                        )
+                    }
                 }
 
                 OutlinedButton(
@@ -751,7 +768,7 @@ private fun DirectMessagesContent(
                         colors = CardDefaults.cardColors(
                             containerColor = MessagesInputSurface
                         ),
-                        border = androidx.compose.foundation.BorderStroke(
+                        border = BorderStroke(
                             1.dp,
                             MessagesDividerColor
                         )
@@ -849,7 +866,7 @@ private fun DirectMessagesContent(
             }
 
             /*
-             * X-style compact message composer.
+             * Compact message composer.
              */
             Row(
                 modifier = Modifier
@@ -927,6 +944,120 @@ private fun DirectMessagesContent(
         Spacer(
             modifier = Modifier.height(12.dp)
         )
+    }
+}
+
+/**
+ * Presence is deliberately restricted to accounts that:
+ * 1. Have accountType AI.
+ * 2. Have a character-account link.
+ * 3. Link to an active character.
+ *
+ * MAIN and ALT accounts never enter the presence flow.
+ */
+@Composable
+private fun AccountPresenceControls(
+    account: AccountEntity,
+    database: AppDatabase,
+    presenceStore: CharacterPresenceStore,
+    showWakeUp: Boolean
+) {
+    var linkedCharacterId by remember(account.id) {
+        mutableStateOf<String?>(null)
+    }
+
+    var presence by remember(account.id) {
+        mutableStateOf<CharacterPresence?>(null)
+    }
+
+    var wakeUpError by remember(account.id) {
+        mutableStateOf<String?>(null)
+    }
+
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(account.id, account.accountType, account.isActive) {
+        linkedCharacterId = null
+        presence = null
+        wakeUpError = null
+
+        if (
+            !account.isActive ||
+            !account.accountType.trim().equals(
+                "AI",
+                ignoreCase = true
+            )
+        ) {
+            return@LaunchedEffect
+        }
+
+        val characterId = try {
+            val link = database.characterAccountLinkDao()
+                .getByAccountId(account.id)
+
+            val character = link?.let {
+                database.characterDao().getById(it.characterId)
+            }
+
+            character?.takeIf { it.isActive }?.id
+        } catch (_: Exception) {
+            null
+        }
+
+        if (characterId.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+
+        linkedCharacterId = characterId
+
+        presenceStore.observePresence(characterId).collect {
+            presence = it
+        }
+    }
+
+    val currentPresence = presence
+    val characterId = linkedCharacterId
+
+    if (currentPresence != null && characterId != null) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            CharacterPresenceIndicator(
+                presence = currentPresence,
+                showLabel = true,
+                indicatorSize = 9.dp
+            )
+
+            if (
+                showWakeUp &&
+                currentPresence == CharacterPresence.OFFLINE
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                wakeUpError = null
+                                presenceStore.wakeUp(characterId)
+                            } catch (exception: Exception) {
+                                wakeUpError = exception.message
+                                    ?: "Could not wake this character."
+                            }
+                        }
+                    }
+                ) {
+                    Text("Wake Up")
+                }
+
+                if (wakeUpError != null) {
+                    Text(
+                        text = wakeUpError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
     }
 }
 
