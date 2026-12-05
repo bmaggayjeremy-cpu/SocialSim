@@ -1,3 +1,4 @@
+
 package com.socialsim.app.data.repository
 
 import android.content.Context
@@ -17,41 +18,28 @@ class PostMediaRepository(
     context: Context,
     private val database: AppDatabase
 ) {
-
     private val appContext = context.applicationContext
 
+    // Kept inside roleplay_images so the existing backup process
+    // includes post attachments without changing its archive format.
     private val mediaDirectory = File(
         appContext.filesDir,
-        "post_media"
+        "roleplay_images/post_media"
     )
 
     companion object {
         private const val MAX_CAPTION_LENGTH = 2000
-
-        private const val MAX_IMAGE_BYTES =
-            30L * 1024L * 1024L
-
-        private const val MAX_VIDEO_BYTES =
-            150L * 1024L * 1024L
-
+        private const val MAX_IMAGE_BYTES = 30L * 1024L * 1024L
+        private const val MAX_VIDEO_BYTES = 150L * 1024L * 1024L
         private const val COPY_BUFFER_SIZE = 64 * 1024
     }
 
-    /**
-     * Copies a gallery image or video into SocialSim's private
-     * storage and creates the media reference and post together.
-     *
-     * The caption is stored in PostEntity.content.
-     *
-     * Returns the newly created post ID.
-     */
     suspend fun createMediaPost(
         accountId: String,
         characterId: String?,
         caption: String,
         selectedMediaUri: Uri
     ): String {
-
         require(accountId.isNotBlank()) {
             "An active account is required."
         }
@@ -111,16 +99,12 @@ class PostMediaRepository(
 
         val extension = mimeType
             .substringAfter('/', "")
-            .replace(
-                Regex("[^a-z0-9]"),
-                ""
-            )
+            .replace(Regex("[^a-z0-9]"), "")
             .ifBlank {
                 if (mediaType == "IMAGE") "img" else "vid"
             }
 
         val mediaId = UUID.randomUUID().toString()
-
         val postId = UUID.randomUUID().toString()
 
         val savedFile = withContext(Dispatchers.IO) {
@@ -133,31 +117,27 @@ class PostMediaRepository(
         }
 
         try {
+            val mediaReference = MediaReferenceEntity(
+                id = mediaId,
+                ownerAccountId = accountId,
+                ownerCharacterId = characterId,
+                localUri = savedFile.absolutePath,
+                mimeType = mimeType,
+                mediaType = mediaType,
+                fileSizeBytes = savedFile.length()
+            )
 
-            val mediaReference =
-                MediaReferenceEntity(
-                    id = mediaId,
-                    ownerAccountId = accountId,
-                    ownerCharacterId = characterId,
-                    localUri = savedFile.absolutePath,
-                    mimeType = mimeType,
-                    mediaType = mediaType,
-                    fileSizeBytes = savedFile.length()
-                )
-
-            val post =
-                PostEntity(
-                    id = postId,
-                    authorAccountId = accountId,
-                    authorCharacterId = characterId,
-                    content = caption.trim(),
-                    postType = mediaType,
-                    mediaReferenceId = mediaId,
-                    visibility = "PUBLIC"
-                )
+            val post = PostEntity(
+                id = postId,
+                authorAccountId = accountId,
+                authorCharacterId = characterId,
+                content = caption.trim(),
+                postType = mediaType,
+                mediaReferenceId = mediaId,
+                visibility = "PUBLIC"
+            )
 
             database.withTransaction {
-
                 database.mediaReferenceDao()
                     .insert(mediaReference)
 
@@ -166,13 +146,10 @@ class PostMediaRepository(
             }
 
             return postId
-
         } catch (exception: Exception) {
-
             withContext(Dispatchers.IO) {
                 savedFile.delete()
             }
-
             throw exception
         }
     }
@@ -183,7 +160,6 @@ class PostMediaRepository(
         extension: String,
         maximumBytes: Long
     ): File {
-
         if (
             !mediaDirectory.exists() &&
             !mediaDirectory.mkdirs()
@@ -204,7 +180,6 @@ class PostMediaRepository(
         )
 
         try {
-
             val input =
                 appContext.contentResolver.openInputStream(uri)
                     ?: throw IllegalArgumentException(
@@ -212,16 +187,11 @@ class PostMediaRepository(
                     )
 
             input.use { source ->
-
                 FileOutputStream(temporary).use { output ->
-
-                    val buffer =
-                        ByteArray(COPY_BUFFER_SIZE)
-
+                    val buffer = ByteArray(COPY_BUFFER_SIZE)
                     var totalBytes = 0L
 
                     while (true) {
-
                         val count = source.read(buffer)
 
                         if (count == -1) {
@@ -259,12 +229,9 @@ class PostMediaRepository(
             }
 
             return destination
-
         } catch (exception: Exception) {
-
             temporary.delete()
             destination.delete()
-
             throw exception
         }
     }
