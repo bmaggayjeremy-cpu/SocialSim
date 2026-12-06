@@ -29,130 +29,104 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.socialsim.app.data.entity.CharacterEntity
-import com.socialsim.app.data.entity.RelationshipEntity
+import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.repository.RelationshipMetrics
+import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.data.repository.RelationshipRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+private data class RelationshipParticipant(
+    val id: String,
+    val displayName: String,
+    val handle: String,
+    val kind: String
+) {
+    val searchText: String
+        get() = "$displayName $handle $kind".lowercase()
+}
 
 @Composable
 fun RelationshipManagementScreen(
     repository: RelationshipRepository,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val database = remember(context) { AppDatabase.getDatabase(context) }
+    val metricsStore = remember(context) { RelationshipMetricsStore(context) }
     val scope = rememberCoroutineScope()
 
-    val characters by repository.observeCharacters().collectAsState(
-        initial = emptyList()
-    )
+    val characters by repository.observeCharacters().collectAsState(initial = emptyList())
+    val accounts by database.accountDao().getAll().collectAsState(initial = emptyList())
 
-    var fromCharacterId by remember {
-        mutableStateOf("")
-    }
+    val participants = remember(characters, accounts) {
+        buildList {
+            accounts
+                .filter { it.isActive && !it.accountType.equals("AI", ignoreCase = true) }
+                .forEach { account ->
+                    add(
+                        RelationshipParticipant(
+                            id = "account:${account.id}",
+                            displayName = account.displayName.ifBlank { account.username },
+                            handle = "@${account.username}",
+                            kind = if (account.isMain) "MAIN" else "ALT"
+                        )
+                    )
+                }
 
-    var toCharacterId by remember {
-        mutableStateOf("")
-    }
-
-    var fromMenuExpanded by remember {
-        mutableStateOf(false)
-    }
-
-    var toMenuExpanded by remember {
-        mutableStateOf(false)
-    }
-
-    var friendshipScore by remember { mutableStateOf(0f) }
-    var romanceScore by remember { mutableStateOf(0f) }
-    var rivalryScore by remember { mutableStateOf(0f) }
-    var conflictScore by remember { mutableStateOf(0f) }
-
-    var customLabel by remember { mutableStateOf("") }
-    var isOfficiallyDating by remember { mutableStateOf(false) }
-    var isMarried by remember { mutableStateOf(false) }
-    var isAutomatic by remember { mutableStateOf(true) }
-    var isFrozen by remember { mutableStateOf(false) }
-
-    var relationshipLabel by remember {
-        mutableStateOf("STRANGERS")
-    }
-
-    var statusMessage by remember {
-        mutableStateOf("")
-    }
-
-    val fromCharacter = characters.firstOrNull {
-        it.id == fromCharacterId
-    }
-
-    val toCharacter = characters.firstOrNull {
-        it.id == toCharacterId
-    }
-
-    LaunchedEffect(characters) {
-        if (fromCharacterId.isBlank()) {
-            fromCharacterId = characters.firstOrNull()?.id.orEmpty()
-        }
-
-        if (toCharacterId.isBlank()) {
-            toCharacterId = characters.firstOrNull {
-                it.id != fromCharacterId
-            }?.id.orEmpty()
-        }
-    }
-
-    LaunchedEffect(fromCharacterId, toCharacterId) {
-        if (
-            fromCharacterId.isBlank() ||
-            toCharacterId.isBlank() ||
-            fromCharacterId == toCharacterId
-        ) {
-            return@LaunchedEffect
-        }
-
-        val saved = repository.getRelationship(
-            fromCharacterId,
-            toCharacterId
+            characters
+                .filter { it.isActive }
+                .forEach { character ->
+                    add(
+                        RelationshipParticipant(
+                            id = "character:${character.id}",
+                            displayName = character.displayName,
+                            handle = "@${character.username}",
+                            kind = if (character.isMajorCharacter) "MAJOR CHARACTER" else "NPC"
+                        )
+                    )
+                }
+        }.sortedWith(
+            compareBy<RelationshipParticipant> { it.kind }
+                .thenBy { it.displayName.lowercase() }
         )
-
-        val relationship = saved ?: RelationshipEntity(
-            fromCharacterId = fromCharacterId,
-            toCharacterId = toCharacterId
-        )
-
-        friendshipScore = relationship.friendshipScore.toFloat()
-        romanceScore = relationship.romanceScore.toFloat()
-        rivalryScore = relationship.rivalryScore.toFloat()
-        conflictScore = relationship.conflictScore.toFloat()
-        customLabel = relationship.customLabel
-        isOfficiallyDating = relationship.isOfficiallyDating
-        isMarried = relationship.isMarried
-        isAutomatic = relationship.isAutomatic
-        isFrozen = relationship.isFrozen
-        relationshipLabel = relationship.relationshipLabel
-        statusMessage = ""
     }
 
-    fun refreshRelationship() {
-        scope.launch {
-            val saved = repository.getRelationship(
-                fromCharacterId,
-                toCharacterId
-            )
+    var fromId by remember { mutableStateOf("") }
+    var toId by remember { mutableStateOf("") }
+    var fromSearch by remember { mutableStateOf("") }
+    var toSearch by remember { mutableStateOf("") }
+    var fromMenuExpanded by remember { mutableStateOf(false) }
+    var toMenuExpanded by remember { mutableStateOf(false) }
+    var metrics by remember { mutableStateOf(RelationshipMetrics()) }
+    var status by remember { mutableStateOf("") }
 
-            if (saved != null) {
-                friendshipScore = saved.friendshipScore.toFloat()
-                romanceScore = saved.romanceScore.toFloat()
-                rivalryScore = saved.rivalryScore.toFloat()
-                conflictScore = saved.conflictScore.toFloat()
-                customLabel = saved.customLabel
-                isOfficiallyDating = saved.isOfficiallyDating
-                isMarried = saved.isMarried
-                isAutomatic = saved.isAutomatic
-                isFrozen = saved.isFrozen
-                relationshipLabel = saved.relationshipLabel
+    val fromParticipant = participants.firstOrNull { it.id == fromId }
+    val toParticipant = participants.firstOrNull { it.id == toId }
+
+    LaunchedEffect(participants) {
+        if (fromId.isBlank()) fromId = participants.firstOrNull()?.id.orEmpty()
+        if (toId.isBlank()) {
+            toId = participants.firstOrNull { it.id != fromId }?.id.orEmpty()
+        }
+    }
+
+    LaunchedEffect(fromId, toId, toParticipant) {
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId) return@LaunchedEffect
+        val loaded = metricsStore.observe(fromId, toId).first()
+        metrics = loaded.copy(
+            obsessionTargetId = loaded.obsessionTargetId.ifBlank { toId },
+            obsessionTargetHandle = loaded.obsessionTargetHandle.ifBlank {
+                toParticipant?.handle.orEmpty()
             }
-        }
+        )
+        status = ""
+    }
+
+    fun updateMetrics(transform: (RelationshipMetrics) -> RelationshipMetrics) {
+        metrics = transform(metrics).normalized()
     }
 
     Column(
@@ -166,383 +140,306 @@ fun RelationshipManagementScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Relationship Engine",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            OutlinedButton(onClick = onBack) {
-                Text("Back")
-            }
+            Text("Relationship Engine", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onBack) { Text("Back") }
         }
 
         Text(
-            text = "Each direction is independent. This screen edits how the first character feels about the second.",
+            "Choose who has feelings toward whom. Relationships are directional: A → B does not automatically change B → A.",
             style = MaterialTheme.typography.bodyMedium
         )
 
-        Card(
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("First character")
-
-                OutlinedButton(
-                    onClick = { fromMenuExpanded = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(fromCharacter?.displayName ?: "Select character")
-                }
-
-                DropdownMenu(
+                Text("First person (the one whose feelings are being edited)")
+                ParticipantPicker(
+                    selected = fromParticipant,
+                    participants = participants,
+                    search = fromSearch,
+                    onSearchChange = { fromSearch = it },
                     expanded = fromMenuExpanded,
-                    onDismissRequest = { fromMenuExpanded = false }
-                ) {
-                    characters.forEach { character ->
-                        DropdownMenuItem(
-                            text = { Text(character.displayName) },
-                            onClick = {
-                                fromCharacterId = character.id
-                                fromMenuExpanded = false
-                            }
-                        )
+                    onExpandedChange = { fromMenuExpanded = it },
+                    excludedId = toId,
+                    onSelect = {
+                        fromId = it.id
+                        fromSearch = ""
+                        fromMenuExpanded = false
                     }
-                }
+                )
 
-                Text("Second character")
-
-                OutlinedButton(
-                    onClick = { toMenuExpanded = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(toCharacter?.displayName ?: "Select character")
-                }
-
-                DropdownMenu(
+                Text("Second person (the target of those feelings)")
+                ParticipantPicker(
+                    selected = toParticipant,
+                    participants = participants,
+                    search = toSearch,
+                    onSearchChange = { toSearch = it },
                     expanded = toMenuExpanded,
-                    onDismissRequest = { toMenuExpanded = false }
-                ) {
-                    characters
-                        .filter { it.id != fromCharacterId }
-                        .forEach { character ->
-                            DropdownMenuItem(
-                                text = { Text(character.displayName) },
-                                onClick = {
-                                    toCharacterId = character.id
-                                    toMenuExpanded = false
-                                }
-                            )
-                        }
-                }
+                    onExpandedChange = { toMenuExpanded = it },
+                    excludedId = fromId,
+                    onSelect = {
+                        toId = it.id
+                        toSearch = ""
+                        toMenuExpanded = false
+                    }
+                )
             }
         }
 
-        if (
-            fromCharacterId.isNotBlank() &&
-            toCharacterId.isNotBlank() &&
-            fromCharacterId != toCharacterId
-        ) {
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
+        if (fromId.isNotBlank() && toId.isNotBlank() && fromId != toId) {
+            Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Current relationship: $relationshipLabel",
+                        "${fromParticipant?.displayName ?: "First person"} → ${toParticipant?.displayName ?: "Second person"}",
                         style = MaterialTheme.typography.titleMedium
                     )
 
-                    ScoreControl(
-                        title = "Friendship",
-                        value = friendshipScore,
-                        onValueChange = { friendshipScore = it }
-                    )
+                    RelationshipMetricSlider(
+                        "Affinity / Like",
+                        metrics.affinity.toFloat(),
+                        -100f..120f,
+                        "-100 = dislike strongly · +120 = extreme affection"
+                    ) { value -> updateMetrics { it.copy(affinity = value.toInt()) } }
 
-                    ScoreControl(
-                        title = "Romance",
-                        value = romanceScore,
-                        onValueChange = { romanceScore = it }
-                    )
+                    RelationshipMetricSlider(
+                        "Trust",
+                        metrics.trust.toFloat(),
+                        0f..100f,
+                        "How much they trust the other person"
+                    ) { value -> updateMetrics { it.copy(trust = value.toInt()) } }
 
-                    ScoreControl(
-                        title = "Rivalry",
-                        value = rivalryScore,
-                        onValueChange = { rivalryScore = it }
-                    )
+                    RelationshipMetricSlider(
+                        "Respect / Judgement",
+                        metrics.respect.toFloat(),
+                        -100f..100f,
+                        "Negative values represent contempt or poor judgement"
+                    ) { value -> updateMetrics { it.copy(respect = value.toInt()) } }
 
-                    ScoreControl(
-                        title = "Conflict",
-                        value = conflictScore,
-                        onValueChange = { conflictScore = it }
-                    )
+                    RelationshipMetricSlider(
+                        "Bond Strength",
+                        metrics.bondStrength.toFloat(),
+                        0f..100f,
+                        "How strong the connection feels"
+                    ) { value -> updateMetrics { it.copy(bondStrength = value.toInt()) } }
 
-                    OutlinedTextField(
-                        value = customLabel,
-                        onValueChange = { customLabel = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Custom label (optional)") },
-                        singleLine = true
-                    )
+                    RelationshipMetricSlider(
+                        "Intimacy",
+                        metrics.intimacy.toFloat(),
+                        0f..100f,
+                        "Emotional closeness"
+                    ) { value -> updateMetrics { it.copy(intimacy = value.toInt()) } }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start
-                    ) {
+                    RelationshipMetricSlider(
+                        "Passion / Chemistry",
+                        metrics.passion.toFloat(),
+                        0f..100f,
+                        "Romantic or physical chemistry"
+                    ) { value -> updateMetrics { it.copy(passion = value.toInt()) } }
+
+                    RelationshipMetricSlider(
+                        "Rivalry / Tension",
+                        metrics.rivalry.toFloat(),
+                        0f..100f,
+                        "Competition, jealousy, or tension"
+                    ) { value -> updateMetrics { it.copy(rivalry = value.toInt()) } }
+
+                    RelationshipMetricSlider(
+                        "Resentment",
+                        metrics.resentment.toFloat(),
+                        0f..100f,
+                        "Lingering anger or hurt"
+                    ) { value -> updateMetrics { it.copy(resentment = value.toInt()) } }
+
+                    if (metrics.obsessionUnlocked) {
+                        Text("Obsession", style = MaterialTheme.typography.titleSmall)
+                        RelationshipMetricSlider(
+                            "Obsession",
+                            metrics.obsession.toFloat(),
+                            0f..100f,
+                            "Intensity of fixation on the selected target"
+                        ) { value -> updateMetrics { it.copy(obsession = value.toInt()) } }
+
+                        OutlinedTextField(
+                            value = metrics.obsessionTargetHandle,
+                            onValueChange = { value ->
+                                updateMetrics { it.copy(obsessionTargetHandle = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Target @handle (optional)") },
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = metrics.obsessionTargetId,
+                            onValueChange = { value ->
+                                updateMetrics { it.copy(obsessionTargetId = value) }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Target ID (optional)") },
+                            singleLine = true
+                        )
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth()) {
                         Checkbox(
-                            checked = isOfficiallyDating,
-                            onCheckedChange = {
-                                isOfficiallyDating = it
-                                if (!it) isMarried = false
+                            checked = metrics.obsessionEnabled,
+                            onCheckedChange = { enabled ->
+                                updateMetrics { it.copy(obsessionEnabled = enabled) }
                             }
                         )
-
-                        Column {
-                            Text("Officially dating")
+                        Column(modifier = Modifier.padding(top = 10.dp)) {
+                            Text("Manually enable Obsession")
                             Text(
-                                "Requires romance score of at least 75.",
+                                "This also unlocks the hidden Obsession slider.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
                         Checkbox(
-                            checked = isMarried,
-                            onCheckedChange = {
-                                isMarried = it
-                                if (it) isOfficiallyDating = true
+                            checked = metrics.lonelinessTriggerEnabled,
+                            onCheckedChange = { enabled ->
+                                updateMetrics { it.copy(lonelinessTriggerEnabled = enabled) }
                             }
                         )
-
-                        Text(
-                            text = "Married",
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Checkbox(
-                            checked = isAutomatic,
-                            onCheckedChange = { isAutomatic = it }
-                        )
-
-                        Text(
-                            text = "Automatic scoring",
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Checkbox(
-                            checked = isFrozen,
-                            onCheckedChange = { isFrozen = it }
-                        )
-
-                        Column {
+                        Column(modifier = Modifier.padding(top = 10.dp)) {
+                            Text("Allow rare loneliness-triggered Obsession")
                             Text(
-                                text = "Freeze automatic changes",
-                                modifier = Modifier.padding(top = 12.dp)
-                            )
-                            Text(
-                                "Manual edits remain available while frozen.",
+                                "Optional. The store applies a seven-day cooldown when a caller reports a high loneliness score.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
+
+                    RelationshipMetricSlider(
+                        "Loneliness trigger threshold",
+                        metrics.lonelinessThreshold.toFloat(),
+                        1f..100f,
+                        "Higher means the trigger is rarer"
+                    ) { value -> updateMetrics { it.copy(lonelinessThreshold = value.toInt()) } }
 
                     Button(
                         onClick = {
                             scope.launch {
-                                try {
-                                    val saved =
-                                        repository.saveManualRelationship(
-                                            fromCharacterId = fromCharacterId,
-                                            toCharacterId = toCharacterId,
-                                            friendshipScore = friendshipScore.toDouble(),
-                                            romanceScore = romanceScore.toDouble(),
-                                            rivalryScore = rivalryScore.toDouble(),
-                                            conflictScore = conflictScore.toDouble(),
-                                            customLabel = customLabel,
-                                            isOfficiallyDating = isOfficiallyDating,
-                                            isMarried = isMarried
-                                        )
-
-                                    repository.setAutomaticMode(
-                                        fromCharacterId,
-                                        toCharacterId,
-                                        isAutomatic
-                                    )
-
-                                    repository.setFrozen(
-                                        fromCharacterId,
-                                        toCharacterId,
-                                        isFrozen
-                                    )
-
-                                    relationshipLabel = saved.relationshipLabel
-                                    statusMessage = "Relationship saved."
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "Could not save this relationship."
-                                }
+                                metricsStore.save(fromId, toId, metrics)
+                                status = "Relationship metrics saved."
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Save relationship")
                     }
-                }
-            }
 
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Automatic interaction tests",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-
-                    Text(
-                        "These buttons demonstrate how future social and roleplay events can update relationship scores."
-                    )
-
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    repository.applyAutomaticInteraction(
-                                        fromCharacterId = fromCharacterId,
-                                        toCharacterId = toCharacterId,
-                                        friendshipDelta = 5.0,
-                                        memoryNote = "Shared a friendly interaction with ${toCharacter?.displayName ?: "another character"}."
-                                    )
-                                    refreshRelationship()
-                                    statusMessage = "Friendly interaction applied."
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "Could not apply interaction."
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Friendly interaction (+5 friendship)")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    repository.applyAutomaticInteraction(
-                                        fromCharacterId = fromCharacterId,
-                                        toCharacterId = toCharacterId,
-                                        friendshipDelta = 2.0,
-                                        romanceDelta = 5.0,
-                                        memoryNote = "Shared a romantic moment with ${toCharacter?.displayName ?: "another character"}."
-                                    )
-                                    refreshRelationship()
-                                    statusMessage = "Romantic interaction applied."
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "Could not apply interaction."
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Romantic interaction (+5 romance)")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    repository.applyAutomaticInteraction(
-                                        fromCharacterId = fromCharacterId,
-                                        toCharacterId = toCharacterId,
-                                        friendshipDelta = -2.0,
-                                        conflictDelta = 5.0,
-                                        memoryNote = "Had a disagreement with ${toCharacter?.displayName ?: "another character"}."
-                                    )
-                                    refreshRelationship()
-                                    statusMessage = "Conflict interaction applied."
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "Could not apply interaction."
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Conflict interaction (+5 conflict)")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    repository.applyAutomaticInteraction(
-                                        fromCharacterId = fromCharacterId,
-                                        toCharacterId = toCharacterId,
-                                        rivalryDelta = 5.0,
-                                        memoryNote = "A competitive moment developed with ${toCharacter?.displayName ?: "another character"}."
-                                    )
-                                    refreshRelationship()
-                                    statusMessage = "Rivalry interaction applied."
-                                } catch (exception: Exception) {
-                                    statusMessage = exception.message
-                                        ?: "Could not apply interaction."
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Rivalry interaction (+5 rivalry)")
+                    if (status.isNotBlank()) {
+                        Text(status, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         } else {
-            Text("Select two different characters to manage their relationship.")
-        }
-
-        if (statusMessage.isNotBlank()) {
             Text(
-                text = statusMessage,
-                color = MaterialTheme.colorScheme.primary
+                "Create at least two accounts or characters to edit a directed relationship.",
+                style = MaterialTheme.typography.bodyMedium
             )
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun ScoreControl(
-    title: String,
-    value: Float,
-    onValueChange: (Float) -> Unit
+private fun ParticipantPicker(
+    selected: RelationshipParticipant?,
+    participants: List<RelationshipParticipant>,
+    search: String,
+    onSearchChange: (String) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    excludedId: String,
+    onSelect: (RelationshipParticipant) -> Unit
 ) {
     Column {
-        Text("$title: ${value.toInt()}")
+        OutlinedButton(
+            onClick = { onExpandedChange(true) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                selected?.let { "${it.displayName}  ·  ${it.kind}" }
+                    ?: "Select account or character"
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            modifier = Modifier.fillMaxWidth(0.92f)
+        ) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = onSearchChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                label = { Text("Search name or @handle") },
+                singleLine = true
+            )
+
+            val filtered = participants
+                .filter { it.id != excludedId }
+                .filter { search.isBlank() || it.searchText.contains(search.trim().lowercase()) }
+                .take(80)
+
+            if (filtered.isEmpty()) {
+                DropdownMenuItem(
+                    text = { Text("No matching accounts or characters") },
+                    onClick = {},
+                    enabled = false
+                )
+            } else {
+                filtered.forEach { participant ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(participant.displayName)
+                                Text(
+                                    "${participant.handle} · ${participant.kind}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        },
+                        onClick = { onSelect(participant) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelationshipMetricSlider(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    description: String,
+    onValueChange: (Float) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(value.toInt().toString(), style = MaterialTheme.typography.labelLarge)
+        }
         Slider(
-            value = value.coerceIn(0f, 100f),
+            value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
-            valueRange = 0f..100f
+            valueRange = range,
+            steps = (range.endInclusive - range.start).toInt() - 1
         )
+        Text(description, style = MaterialTheme.typography.bodySmall)
     }
 }
