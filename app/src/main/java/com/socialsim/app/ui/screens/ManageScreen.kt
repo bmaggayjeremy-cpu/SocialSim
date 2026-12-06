@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ui.screens
 
 import android.content.Intent
@@ -22,7 +21,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -36,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -55,15 +54,11 @@ import com.socialsim.app.ai.runtime.LlamaRuntimeState
 import com.socialsim.app.ai.runtime.LlamaRuntimeStatusHub
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
-import com.socialsim.app.data.entity.CharacterEntity
-import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettings
 import com.socialsim.app.data.repository.AutonomySettingsStore
-import com.socialsim.app.data.repository.CharacterPresenceSnapshot
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.CharacterRepository
-import com.socialsim.app.data.repository.CharacterSnapshotRepository
-import com.socialsim.app.ui.components.CharacterPresenceIndicator
+import com.socialsim.app.ui.components.ManageLockerCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -72,39 +67,24 @@ import kotlinx.coroutines.withContext
 private const val MANUAL_AUTONOMY_WORK_NAME =
     "socialsim_manual_autonomy_cycle"
 
+private const val LOCKER_MAJOR_CHARACTERS = "major_characters"
+private const val LOCKER_NPCS = "npcs"
+private const val LOCKER_MODELS = "models"
+private const val LOCKER_AUTONOMY = "autonomy"
+private const val LOCKER_DATA = "data"
+
 @Composable
 fun ManageScreen(
-    onOpenCharacterCreator: (String?) -> Unit
+    onOpenCharacterCreator: (String?) -> Unit,
+    onOpenBackupRestore: () -> Unit = {},
+    onOpenStorageManagement: () -> Unit = {},
+    onOpenFullReset: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val workManager = remember(context) {
         WorkManager.getInstance(context)
-    }
-
-    var showMemoryManagement by rememberSaveable {
-        mutableStateOf(false)
-    }
-
-    var resetDialogCharacter by remember {
-        mutableStateOf<CharacterEntity?>(null)
-    }
-
-    var resetResultMessage by remember {
-        mutableStateOf("")
-    }
-
-    var showResetResult by rememberSaveable {
-        mutableStateOf(false)
-    }
-
-    var manualCycleRunning by rememberSaveable {
-        mutableStateOf(false)
-    }
-
-    var manualCycleMessage by rememberSaveable {
-        mutableStateOf("No manual cycle has been run yet.")
     }
 
     val assignmentStore = remember(context) {
@@ -134,10 +114,6 @@ fun ManageScreen(
         )
     }
 
-    val characterSnapshotRepository = remember(database) {
-        CharacterSnapshotRepository(database)
-    }
-
     val characters by characterRepository.allCharacters.collectAsState(
         initial = emptyList()
     )
@@ -151,8 +127,19 @@ fun ManageScreen(
     )
 
     val runtimeStatus by LlamaRuntimeStatusHub.status.collectAsState()
-
     val localDreamStatus by localDream.status.collectAsState()
+
+    var selectedLocker by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
+    var selectedCharacterId by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
+    var showMemoryManagement by rememberSaveable {
+        mutableStateOf(false)
+    }
 
     var selectedRole by remember {
         mutableStateOf<ModelRole?>(null)
@@ -166,214 +153,34 @@ fun ManageScreen(
         mutableStateOf<String?>(null)
     }
 
+    var manualCycleRunning by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var manualCycleMessage by rememberSaveable {
+        mutableStateOf("No manual cycle has been run yet.")
+    }
+
+    var showFullResetConfirmation by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     val requiredRoles = listOf(
         ModelRole.MAJOR_SOCIAL,
         ModelRole.NPC_SOCIAL,
         ModelRole.ROLEPLAY
     )
 
-    val allRequiredModelsReady =
-        requiredRoles.all { role ->
-            assignments.containsKey(role) &&
-                validationResults[role]?.isValidGguf == true
-        }
-
-    LaunchedEffect(manualCycleRunning) {
-        if (!manualCycleRunning) {
-            return@LaunchedEffect
-        }
-
-        while (manualCycleRunning) {
-            try {
-                val workInfos = withContext(Dispatchers.IO) {
-                    workManager
-                        .getWorkInfosForUniqueWork(
-                            MANUAL_AUTONOMY_WORK_NAME
-                        )
-                        .get()
-                }
-
-                val workInfo = workInfos.firstOrNull()
-
-                if (workInfo == null) {
-                    manualCycleMessage =
-                        "Waiting for the manual autonomy cycle to start."
-                } else {
-                    when (workInfo.state) {
-                        WorkInfo.State.ENQUEUED -> {
-                            manualCycleMessage =
-                                "Queued — waiting for the autonomy worker."
-                        }
-
-                        WorkInfo.State.BLOCKED -> {
-                            manualCycleMessage =
-                                "Waiting for another WorkManager task to finish."
-                        }
-
-                        WorkInfo.State.RUNNING -> {
-                            manualCycleMessage =
-                                "Running — characters are processing their autonomous activities and messages."
-                        }
-
-                        WorkInfo.State.SUCCEEDED -> {
-                            val output = workInfo.outputData
-
-                            val autonomyEnabled =
-                                output.getBoolean(
-                                    "autonomy_enabled",
-                                    true
-                                )
-
-                            val actionsAttempted =
-                                output.getInt(
-                                    "actions_attempted",
-                                    0
-                                )
-
-                            val actionsSucceeded =
-                                output.getInt(
-                                    "actions_succeeded",
-                                    0
-                                )
-
-                            val repliesSaved =
-                                output.getInt(
-                                    "dm_replies_saved",
-                                    0
-                                )
-
-                            val dmReactionsSaved =
-                                output.getInt(
-                                    "dm_reactions_saved",
-                                    0
-                                )
-
-                            val mediaReactionsSaved =
-                                output.getInt(
-                                    "media_reactions_saved",
-                                    0
-                                )
-
-                            manualCycleMessage =
-                                if (!autonomyEnabled) {
-                                    "Cycle stopped because Global Autonomy was disabled. No scheduled checkpoint was advanced."
-                                } else {
-                                    buildString {
-                                        appendLine("Manual cycle completed.")
-                                        appendLine(
-                                            "Actions attempted: $actionsAttempted"
-                                        )
-                                        appendLine(
-                                            "Actions succeeded: $actionsSucceeded"
-                                        )
-                                        appendLine(
-                                            "DM replies saved: $repliesSaved"
-                                        )
-                                        appendLine(
-                                            "DM reactions saved: $dmReactionsSaved"
-                                        )
-                                        append(
-                                            "Media reactions saved: $mediaReactionsSaved"
-                                        )
-                                    }
-                                }
-
-                            manualCycleRunning = false
-                        }
-
-                        WorkInfo.State.FAILED -> {
-                            manualCycleMessage =
-                                "The manual autonomy cycle failed. Please check the build/runtime logs before trying again."
-
-                            manualCycleRunning = false
-                        }
-
-                        WorkInfo.State.CANCELLED -> {
-                            manualCycleMessage =
-                                "The manual autonomy cycle was cancelled."
-
-                            manualCycleRunning = false
-                        }
-                    }
-                }
-            } catch (exception: Exception) {
-                manualCycleMessage =
-                    exception.message
-                        ?: "Could not read the manual autonomy cycle status."
-
-                manualCycleRunning = false
-            }
-
-            if (manualCycleRunning) {
-                delay(750L)
-            }
-        }
+    val allRequiredModelsReady = requiredRoles.all { role ->
+        assignments.containsKey(role) &&
+            validationResults[role]?.isValidGguf == true
     }
 
-    val documentPicker =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument()
-        ) { uri: Uri? ->
-            val role = selectedRole
-
-            if (uri != null && role != null) {
-                scope.launch {
-                    pickerMessage = "Checking selected model..."
-
-                    try {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
-
-                        val info = withContext(Dispatchers.IO) {
-                            ModelFileValidator.inspect(
-                                context = context,
-                                uri = uri
-                            )
-                        }
-
-                        if (!info.isValidGguf) {
-                            pickerMessage =
-                                "${info.displayName}: ${info.validationMessage}"
-
-                            validationResults =
-                                validationResults + (role to info)
-                        } else {
-                            assignmentStore.saveAssignment(
-                                role = role,
-                                fileUri = uri.toString(),
-                                displayName = info.displayName,
-                                fileSizeBytes = info.sizeBytes
-                            )
-
-                            validationResults =
-                                validationResults + (role to info)
-
-                            pickerMessage =
-                                "${info.displayName} assigned to ${role.displayName}."
-                        }
-                    } catch (exception: Exception) {
-                        pickerMessage =
-                            exception.message
-                                ?: "Could not access the selected model file."
-                    }
-
-                    selectedRole = null
-                }
-            } else {
-                selectedRole = null
-            }
-        }
-
     LaunchedEffect(assignments) {
-        val updatedResults =
-            mutableMapOf<ModelRole, ModelFileInfo>()
+        val updatedResults = mutableMapOf<ModelRole, ModelFileInfo>()
 
         for ((role, assignment) in assignments) {
-            if (!role.usesGguf) {
-                continue
-            }
+            if (!role.usesGguf) continue
 
             try {
                 val info = withContext(Dispatchers.IO) {
@@ -382,10 +189,9 @@ fun ManageScreen(
                         uri = Uri.parse(assignment.fileUri)
                     )
                 }
-
                 updatedResults[role] = info
             } catch (_: Exception) {
-                // An inaccessible or invalid file cannot unlock autonomy.
+                // An inaccessible file cannot be treated as ready.
             }
         }
 
@@ -399,655 +205,368 @@ fun ManageScreen(
         }
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            ScreenHeading(
-                title = "Manage",
-                subtitle = "SocialSim administration"
-            )
+    LaunchedEffect(manualCycleRunning) {
+        if (!manualCycleRunning) return@LaunchedEffect
 
-            Text(
-                text = "Character management",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            Text(
-                text = "Create a character from scratch or import an existing character card or text file.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-
-            Button(
-                onClick = {
-                    onOpenCharacterCreator(null)
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Create or Import Character")
-            }
-
-            if (characters.isEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No characters have been created yet.",
-                        modifier = Modifier.padding(16.dp),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+        while (manualCycleRunning) {
+            try {
+                val workInfos = withContext(Dispatchers.IO) {
+                    workManager
+                        .getWorkInfosForUniqueWork(
+                            MANUAL_AUTONOMY_WORK_NAME
+                        )
+                        .get()
                 }
-            } else {
-                characters
-                    .sortedBy { it.displayName.lowercase() }
-                    .forEach { character ->
-                        CharacterManagementCard(
-                            character = character,
-                            autonomySettingsStore = autonomySettingsStore,
-                            presenceStore = presenceStore,
-                            onEdit = {
-                                onOpenCharacterCreator(character.id)
-                            },
-                            onReset = {
-                                resetDialogCharacter = character
-                            }
-                        )
+
+                val workInfo = workInfos.firstOrNull()
+
+                when (workInfo?.state) {
+                    null -> {
+                        manualCycleMessage =
+                            "Waiting for the manual autonomy cycle to start."
                     }
-            }
 
-            Text(
-                text = "Memory management",
-                style = MaterialTheme.typography.titleLarge
-            )
+                    WorkInfo.State.ENQUEUED -> {
+                        manualCycleMessage =
+                            "Queued — waiting for the autonomy worker."
+                    }
 
-            Text(
-                text = "Review, edit, pin, and delete memories belonging to your characters. Private diaries are available here through admin controls.",
-                style = MaterialTheme.typography.bodyMedium
-            )
+                    WorkInfo.State.BLOCKED -> {
+                        manualCycleMessage =
+                            "Waiting for another WorkManager task to finish."
+                    }
 
-            OutlinedButton(
-                onClick = {
-                    showMemoryManagement = true
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Open Memory Management")
-            }
+                    WorkInfo.State.RUNNING -> {
+                        manualCycleMessage =
+                            "Running — characters are processing their autonomous activities and messages."
+                    }
 
-            Text(
-                text = "AI model manager",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            Text(
-                text = "Assign and validate the local AI systems used by SocialSim.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-
-            ModelRole.entries.forEach { role ->
-                Card(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = role.displayName,
-                            style = MaterialTheme.typography.titleMedium
+                    WorkInfo.State.SUCCEEDED -> {
+                        val output = workInfo.outputData
+                        val autonomyEnabled = output.getBoolean(
+                            "autonomy_enabled",
+                            true
+                        )
+                        val actionsAttempted = output.getInt(
+                            "actions_attempted",
+                            0
+                        )
+                        val actionsSucceeded = output.getInt(
+                            "actions_succeeded",
+                            0
+                        )
+                        val repliesSaved = output.getInt(
+                            "dm_replies_saved",
+                            0
+                        )
+                        val dmReactionsSaved = output.getInt(
+                            "dm_reactions_saved",
+                            0
+                        )
+                        val mediaReactionsSaved = output.getInt(
+                            "media_reactions_saved",
+                            0
                         )
 
-                        Text(
-                            text = role.description,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        if (role.usesGguf) {
-                            val assignment = assignments[role]
-                            val validation = validationResults[role]
-
-                            Text(
-                                text = when {
-                                    assignment == null ->
-                                        "No model assigned."
-
-                                    validation == null ->
-                                        "Checking assigned model..."
-
-                                    validation.isValidGguf ->
-                                        "✓ READY — GGUF passed validation. It loads only when needed."
-
-                                    else ->
-                                        validation.validationMessage
-                                },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-
-                            if (assignment != null) {
-                                Text(
-                                    text = "File: ${assignment.displayName}",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-
-                                Text(
-                                    text = "Size: ${
-                                        "%.2f".format(
-                                            assignment.fileSizeBytes /
-                                                (1024.0 * 1024.0 * 1024.0)
-                                        )
-                                    } GB",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        selectedRole = role
-                                        documentPicker.launch(arrayOf("*/*"))
-                                    }
-                                ) {
-                                    Text(
-                                        if (assignment == null) {
-                                            "Choose GGUF"
-                                        } else {
-                                            "Replace model"
-                                        }
-                                    )
-                                }
-
-                                if (assignment != null) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                assignmentStore.removeAssignment(role)
-
-                                                validationResults =
-                                                    validationResults - role
-
-                                                pickerMessage =
-                                                    "${role.displayName} assignment removed."
-                                            }
-                                        }
-                                    ) {
-                                        Text("Remove")
-                                    }
-                                }
-                            }
+                        manualCycleMessage = if (!autonomyEnabled) {
+                            "Cycle stopped because Global Autonomy was disabled. No scheduled checkpoint was advanced."
                         } else {
-                            Text(
-                                text = localDreamStatus.message,
-                                color = if (localDreamStatus.isReady) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-
-                            Text(
-                                text = "Local Dream runs separately from GGUF models.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        localDream.checkHealth()
-                                    }
-                                }
-                            ) {
-                                Text("Check Local Dream")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (pickerMessage != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = pickerMessage ?: "",
-                        modifier = Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            }
-
-            Text(
-                text = "Runtime status",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = runtimeStatus.state.name,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-
-                    Text(
-                        text = runtimeStatus.message,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-
-                    runtimeStatus.activeModelName?.let { name ->
-                        Text(
-                            text = "Active model: $name",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-
-                    if (
-                        runtimeStatus.state == LlamaRuntimeState.LOADING_MODEL ||
-                        runtimeStatus.state == LlamaRuntimeState.GENERATING ||
-                        runtimeStatus.state == LlamaRuntimeState.UNLOADING ||
-                        runtimeStatus.state == LlamaRuntimeState.LIBRARY_LOADING
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-            }
-
-            Text(
-                text = "Autonomy safety gate",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (allRequiredModelsReady) {
-                        Text(
-                            text = "READY — all three required GGUF files passed validation.",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-
-                        Text(
-                            text = "All required model files are accessible. Models are loaded into RAM only when an AI task needs them.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    } else {
-                        Text(
-                            text = "Waiting for assigned models",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-
-                        Text(
-                            text = "Assign and validate the Major Character Social AI, NPC Social AI, and Roleplay AI GGUF files before enabling autonomy.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Global Autonomy",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-
-                            Text(
-                                text = if (autonomySettings.isEnabled) {
-                                    "Enabled — background character activity is allowed."
-                                } else {
-                                    "Disabled — characters will not run autonomous actions."
-                                },
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        Switch(
-                            checked = autonomySettings.isEnabled,
-                            enabled = autonomySettings.isEnabled || allRequiredModelsReady,
-                            onCheckedChange = { enabled ->
-                                scope.launch {
-                                    autonomySettingsStore.setGlobalEnabled(enabled)
-                                }
-                            }
-                        )
-                    }
-
-                    if (!allRequiredModelsReady && !autonomySettings.isEnabled) {
-                        Text(
-                            text = "Global Autonomy stays locked until all three required GGUF files are validated.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-
-                    Text(
-                        text = "Manual autonomy cycle",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-
-                    Text(
-                        text = "Run one immediate autonomy cycle using the configured maximum actions. This does not advance the scheduled offline catch-up checkpoint.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-
-                    Button(
-                        onClick = {
-                            if (
-                                manualCycleRunning ||
-                                !autonomySettings.isEnabled ||
-                                !allRequiredModelsReady
-                            ) {
-                                return@Button
-                            }
-
-                            manualCycleMessage =
-                                "Submitting your manual autonomy cycle..."
-
-                            val request =
-                                OneTimeWorkRequestBuilder<AutonomyWorker>()
-                                    .setInputData(
-                                        workDataOf(
-                                            AutonomyWorker.INPUT_MANUAL_CYCLE to true
-                                        )
-                                    )
-                                    .addTag(MANUAL_AUTONOMY_WORK_NAME)
-                                    .build()
-
-                            try {
-                                workManager.enqueueUniqueWork(
-                                    MANUAL_AUTONOMY_WORK_NAME,
-                                    ExistingWorkPolicy.KEEP,
-                                    request
+                            buildString {
+                                appendLine("Manual cycle completed.")
+                                appendLine(
+                                    "Actions attempted: $actionsAttempted"
                                 )
-
-                                manualCycleRunning = true
-
-                                manualCycleMessage =
-                                    "Queued — waiting for the autonomy worker."
-                            } catch (exception: Exception) {
-                                manualCycleRunning = false
-
-                                manualCycleMessage =
-                                    exception.message
-                                        ?: "Could not queue the manual autonomy cycle."
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled =
-                            autonomySettings.isEnabled &&
-                                allRequiredModelsReady &&
-                                !manualCycleRunning
-                    ) {
-                        Text(
-                            if (manualCycleRunning) {
-                                "Autonomy Cycle Running..."
-                            } else {
-                                "Run Autonomy Cycle Now"
-                            }
-                        )
-                    }
-
-                    if (manualCycleRunning) {
-                        CircularProgressIndicator()
-                    }
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = manualCycleMessage,
-                            modifier = Modifier.padding(14.dp),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-
-                    if (!autonomySettings.isEnabled) {
-                        Text(
-                            text = "Enable Global Autonomy before starting a manual cycle.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    } else if (!allRequiredModelsReady) {
-                        Text(
-                            text = "The manual cycle is locked until all three required GGUF files are validated.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Autonomy interval: ${autonomySettings.intervalMinutes} minutes"
-                            )
-
-                            Text(
-                                "How often background autonomy is scheduled.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        autonomySettingsStore.setIntervalMinutes(
-                                            (
-                                                autonomySettings.intervalMinutes - 15
-                                            ).coerceAtLeast(
-                                                AutonomySettingsStore.MIN_INTERVAL_MINUTES
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = autonomySettings.intervalMinutes >
-                                    AutonomySettingsStore.MIN_INTERVAL_MINUTES
-                            ) {
-                                Text("−")
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        autonomySettingsStore.setIntervalMinutes(
-                                            (
-                                                autonomySettings.intervalMinutes + 15
-                                            ).coerceAtMost(
-                                                AutonomySettingsStore.MAX_INTERVAL_MINUTES
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = autonomySettings.intervalMinutes <
-                                    AutonomySettingsStore.MAX_INTERVAL_MINUTES
-                            ) {
-                                Text("+")
+                                appendLine(
+                                    "Actions succeeded: $actionsSucceeded"
+                                )
+                                appendLine(
+                                    "DM replies saved: $repliesSaved"
+                                )
+                                appendLine(
+                                    "DM reactions saved: $dmReactionsSaved"
+                                )
+                                append(
+                                    "Media reactions saved: $mediaReactionsSaved"
+                                )
                             }
                         }
+
+                        manualCycleRunning = false
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Offline catch-up")
-
-                            Text(
-                                "Simulate limited activity from time spent away.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        Switch(
-                            checked = autonomySettings.catchUpEnabled,
-                            onCheckedChange = { enabled ->
-                                scope.launch {
-                                    autonomySettingsStore.setCatchUpEnabled(enabled)
-                                }
-                            }
-                        )
+                    WorkInfo.State.FAILED -> {
+                        manualCycleMessage =
+                            "The manual autonomy cycle failed. Please check the build/runtime logs before trying again."
+                        manualCycleRunning = false
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Maximum catch-up: ${autonomySettings.maxCatchUpHours} hours"
-                            )
-
-                            Text(
-                                "Maximum offline time considered per cycle.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        autonomySettingsStore.setMaxCatchUpHours(
-                                            (
-                                                autonomySettings.maxCatchUpHours - 1
-                                            ).coerceAtLeast(
-                                                AutonomySettingsStore.MIN_CATCH_UP_HOURS
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = autonomySettings.maxCatchUpHours >
-                                    AutonomySettingsStore.MIN_CATCH_UP_HOURS
-                            ) {
-                                Text("−")
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        autonomySettingsStore.setMaxCatchUpHours(
-                                            (
-                                                autonomySettings.maxCatchUpHours + 1
-                                            ).coerceAtMost(
-                                                AutonomySettingsStore.MAX_CATCH_UP_HOURS
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = autonomySettings.maxCatchUpHours <
-                                    AutonomySettingsStore.MAX_CATCH_UP_HOURS
-                            ) {
-                                Text("+")
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Maximum actions per cycle: ${autonomySettings.maxActionsPerCycle}"
-                            )
-
-                            Text(
-                                "Limits how many autonomous actions can run in one cycle.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        autonomySettingsStore.setMaxActionsPerCycle(
-                                            (
-                                                autonomySettings.maxActionsPerCycle - 1
-                                            ).coerceAtLeast(
-                                                AutonomySettingsStore.MIN_ACTIONS_PER_CYCLE
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = autonomySettings.maxActionsPerCycle >
-                                    AutonomySettingsStore.MIN_ACTIONS_PER_CYCLE
-                            ) {
-                                Text("−")
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        autonomySettingsStore.setMaxActionsPerCycle(
-                                            (
-                                                autonomySettings.maxActionsPerCycle + 1
-                                            ).coerceAtMost(
-                                                AutonomySettingsStore.MAX_ACTIONS_PER_CYCLE
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = autonomySettings.maxActionsPerCycle <
-                                    AutonomySettingsStore.MAX_ACTIONS_PER_CYCLE
-                            ) {
-                                Text("+")
-                            }
-                        }
-                    }
-
-                    requiredRoles.forEach { role ->
-                        val ready =
-                            assignments.containsKey(role) &&
-                                validationResults[role]?.isValidGguf == true
-
-                        Text(
-                            text = "${if (ready) "✓" else "○"} ${role.displayName}",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                    WorkInfo.State.CANCELLED -> {
+                        manualCycleMessage =
+                            "The manual autonomy cycle was cancelled."
+                        manualCycleRunning = false
                     }
                 }
+            } catch (exception: Exception) {
+                manualCycleMessage = exception.message
+                    ?: "Could not read the manual autonomy cycle status."
+                manualCycleRunning = false
             }
 
-            EmptySectionCard(
-                title = "Activity monitor",
-                description = "Review character activity and system events."
-            )
+            if (manualCycleRunning) delay(750L)
+        }
+    }
 
-            EmptySectionCard(
-                title = "System settings",
-                description = "Storage, privacy, backups, and application settings."
-            )
+    val documentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val role = selectedRole
+
+        if (uri != null && role != null) {
+            scope.launch {
+                pickerMessage = "Checking selected model..."
+
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+
+                    val info = withContext(Dispatchers.IO) {
+                        ModelFileValidator.inspect(
+                            context = context,
+                            uri = uri
+                        )
+                    }
+
+                    if (!info.isValidGguf) {
+                        pickerMessage =
+                            "${info.displayName}: ${info.validationMessage}"
+                        validationResults =
+                            validationResults + (role to info)
+                    } else {
+                        assignmentStore.saveAssignment(
+                            role = role,
+                            fileUri = uri.toString(),
+                            displayName = info.displayName,
+                            fileSizeBytes = info.sizeBytes
+                        )
+
+                        validationResults =
+                            validationResults + (role to info)
+
+                        pickerMessage =
+                            "${info.displayName} assigned to ${role.displayName}."
+                    }
+                } catch (exception: Exception) {
+                    pickerMessage = exception.message
+                        ?: "Could not access the selected model file."
+                }
+
+                selectedRole = null
+            }
+        } else {
+            selectedRole = null
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        when {
+            selectedCharacterId != null -> {
+                CharacterAdminDetailScreen(
+                    characterId = selectedCharacterId!!,
+                    onBack = {
+                        selectedCharacterId = null
+                    },
+                    onEditProfile = { id ->
+                        onOpenCharacterCreator(id)
+                    },
+                    onOpenMemoryManagement = {
+                        showMemoryManagement = true
+                    }
+                )
+            }
+
+            selectedLocker == LOCKER_MAJOR_CHARACTERS -> {
+                MajorCharactersAdminScreen(
+                    onBack = {
+                        selectedLocker = null
+                    },
+                    onCharacterSelected = { id ->
+                        selectedCharacterId = id
+                    }
+                )
+            }
+
+            selectedLocker == LOCKER_NPCS -> {
+                NpcAdminScreen(
+                    onBack = {
+                        selectedLocker = null
+                    },
+                    onCharacterSelected = { id ->
+                        selectedCharacterId = id
+                    }
+                )
+            }
+
+            selectedLocker == LOCKER_MODELS -> {
+                ModelManagerLocker(
+                    assignments = assignments,
+                    validationResults = validationResults,
+                    localDreamStatusMessage = localDreamStatus.message,
+                    localDreamReady = localDreamStatus.isReady,
+                    pickerMessage = pickerMessage,
+                    onChooseModel = { role ->
+                        selectedRole = role
+                        documentPicker.launch(arrayOf("*/*"))
+                    },
+                    onRemoveModel = { role ->
+                        scope.launch {
+                            assignmentStore.removeAssignment(role)
+                            validationResults =
+                                validationResults - role
+                            pickerMessage =
+                                "${role.displayName} assignment removed."
+                        }
+                    },
+                    onCheckLocalDream = {
+                        scope.launch {
+                            localDream.checkHealth()
+                        }
+                    },
+                    onBack = {
+                        selectedLocker = null
+                    }
+                )
+            }
+
+            selectedLocker == LOCKER_AUTONOMY -> {
+                AutonomyLocker(
+                    autonomySettings = autonomySettings,
+                    allRequiredModelsReady = allRequiredModelsReady,
+                    requiredRoles = requiredRoles,
+                    assignments = assignments,
+                    validationResults = validationResults,
+                    runtimeState = runtimeStatus.state,
+                    runtimeMessage = runtimeStatus.message,
+                    activeModelName = runtimeStatus.activeModelName,
+                    manualCycleRunning = manualCycleRunning,
+                    manualCycleMessage = manualCycleMessage,
+                    onGlobalAutonomyChanged = { enabled ->
+                        scope.launch {
+                            autonomySettingsStore.setGlobalEnabled(enabled)
+                        }
+                    },
+                    onIntervalChanged = { minutes ->
+                        scope.launch {
+                            autonomySettingsStore.setIntervalMinutes(minutes)
+                        }
+                    },
+                    onCatchUpChanged = { enabled ->
+                        scope.launch {
+                            autonomySettingsStore.setCatchUpEnabled(enabled)
+                        }
+                    },
+                    onMaxCatchUpChanged = { hours ->
+                        scope.launch {
+                            autonomySettingsStore.setMaxCatchUpHours(hours)
+                        }
+                    },
+                    onMaxActionsChanged = { maximum ->
+                        scope.launch {
+                            autonomySettingsStore.setMaxActionsPerCycle(
+                                maximum
+                            )
+                        }
+                    },
+                    onRunManualCycle = {
+                        if (
+                            manualCycleRunning ||
+                            !autonomySettings.isEnabled ||
+                            !allRequiredModelsReady
+                        ) {
+                            return@AutonomyLocker
+                        }
+
+                        manualCycleMessage =
+                            "Submitting your manual autonomy cycle..."
+
+                        val request =
+                            OneTimeWorkRequestBuilder<AutonomyWorker>()
+                                .setInputData(
+                                    workDataOf(
+                                        AutonomyWorker.INPUT_MANUAL_CYCLE to true
+                                    )
+                                )
+                                .addTag(MANUAL_AUTONOMY_WORK_NAME)
+                                .build()
+
+                        try {
+                            workManager.enqueueUniqueWork(
+                                MANUAL_AUTONOMY_WORK_NAME,
+                                ExistingWorkPolicy.KEEP,
+                                request
+                            )
+                            manualCycleRunning = true
+                            manualCycleMessage =
+                                "Queued — waiting for the autonomy worker."
+                        } catch (exception: Exception) {
+                            manualCycleRunning = false
+                            manualCycleMessage = exception.message
+                                ?: "Could not queue the manual autonomy cycle."
+                        }
+                    },
+                    onBack = {
+                        selectedLocker = null
+                    }
+                )
+            }
+
+            selectedLocker == LOCKER_DATA -> {
+                DataStorageLocker(
+                    onOpenBackupRestore = onOpenBackupRestore,
+                    onOpenStorageManagement = onOpenStorageManagement,
+                    onOpenMemoryManagement = {
+                        showMemoryManagement = true
+                    },
+                    onOpenFullReset = {
+                        showFullResetConfirmation = true
+                    },
+                    onBack = {
+                        selectedLocker = null
+                    }
+                )
+            }
+
+            else -> {
+                ManageLockerHome(
+                    majorCharacterCount = characters.count {
+                        it.isActive && it.isMajorCharacter
+                    },
+                    npcCount = characters.count {
+                        it.isActive && !it.isMajorCharacter
+                    },
+                    modelReady = allRequiredModelsReady,
+                    autonomyEnabled = autonomySettings.isEnabled,
+                    onCreateCharacter = {
+                        onOpenCharacterCreator(null)
+                    },
+                    onOpenMajorCharacters = {
+                        selectedLocker = LOCKER_MAJOR_CHARACTERS
+                    },
+                    onOpenNpcs = {
+                        selectedLocker = LOCKER_NPCS
+                    },
+                    onOpenModels = {
+                        selectedLocker = LOCKER_MODELS
+                    },
+                    onOpenAutonomy = {
+                        selectedLocker = LOCKER_AUTONOMY
+                    },
+                    onOpenData = {
+                        selectedLocker = LOCKER_DATA
+                    }
+                )
+            }
         }
 
         if (showMemoryManagement) {
@@ -1072,49 +591,34 @@ fun ManageScreen(
             }
         }
 
-        resetDialogCharacter?.let { character ->
+        if (showFullResetConfirmation) {
             AlertDialog(
                 onDismissRequest = {
-                    resetDialogCharacter = null
+                    showFullResetConfirmation = false
                 },
                 title = {
-                    Text("Reset ${character.displayName}?")
+                    Text("Full Reset")
                 },
                 text = {
                     Text(
-                        "This will restore the original saved profile and remove all memories and relationship changes created after the character was first saved. This action cannot be undone."
+                        "This action is reserved for the existing full-reset workflow. " +
+                            "It will not change any database records from this screen."
                     )
                 },
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            scope.launch {
-                                try {
-                                    characterSnapshotRepository
-                                        .resetCharacterToOriginalSnapshot(
-                                            character.id
-                                        )
-
-                                    resetResultMessage =
-                                        "${character.displayName} was restored to the original creation snapshot."
-                                } catch (exception: Exception) {
-                                    resetResultMessage =
-                                        exception.message
-                                            ?: "The character could not be reset."
-                                }
-
-                                resetDialogCharacter = null
-                                showResetResult = true
-                            }
+                            showFullResetConfirmation = false
+                            onOpenFullReset()
                         }
                     ) {
-                        Text("Reset Character")
+                        Text("Continue")
                     }
                 },
                 dismissButton = {
                     TextButton(
                         onClick = {
-                            resetDialogCharacter = null
+                            showFullResetConfirmation = false
                         }
                     ) {
                         Text("Cancel")
@@ -1122,496 +626,678 @@ fun ManageScreen(
                 }
             )
         }
+    }
+}
 
-        if (showResetResult) {
-            AlertDialog(
-                onDismissRequest = {
-                    showResetResult = false
-                },
-                title = {
-                    Text("Character reset")
-                },
-                text = {
-                    Text(resetResultMessage)
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            showResetResult = false
+@Composable
+private fun ManageLockerHome(
+    majorCharacterCount: Int,
+    npcCount: Int,
+    modelReady: Boolean,
+    autonomyEnabled: Boolean,
+    onCreateCharacter: () -> Unit,
+    onOpenMajorCharacters: () -> Unit,
+    onOpenNpcs: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenAutonomy: () -> Unit,
+    onOpenData: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        ScreenHeading(
+            title = "Manage",
+            subtitle = "Your SocialSim administration center"
+        )
+
+        Text(
+            text = "Choose a category to manage. Each section has its own focused controls.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Button(
+            onClick = onCreateCharacter,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Create or Import Character")
+        }
+
+        ManageLockerCard(
+            title = "Major Characters",
+            description = "Profiles, personality, autonomy, presence, and memories.",
+            icon = "👤",
+            trailingText = majorCharacterCount.toString(),
+            onClick = onOpenMajorCharacters
+        )
+
+        ManageLockerCard(
+            title = "NPCs",
+            description = "Supporting character profiles and administration.",
+            icon = "👥",
+            trailingText = npcCount.toString(),
+            onClick = onOpenNpcs
+        )
+
+        ManageLockerCard(
+            title = "AI Models & Image Gen",
+            description = "Manage the four AI roles, model validation, and Local Dream.",
+            icon = "🧠",
+            trailingText = if (modelReady) "Models ready" else "Setup needed",
+            onClick = onOpenModels
+        )
+
+        ManageLockerCard(
+            title = "Autonomy & Presence",
+            description = "Global autonomy, scheduling, catch-up limits, and manual cycles.",
+            icon = "⏱️",
+            trailingText = if (autonomyEnabled) "Enabled" else "Paused",
+            onClick = onOpenAutonomy
+        )
+
+        ManageLockerCard(
+            title = "Data, Storage & Reset",
+            description = "Backups, storage tools, memory management, and reset controls.",
+            icon = "🗄️",
+            onClick = onOpenData
+        )
+    }
+}
+
+@Composable
+private fun ModelManagerLocker(
+    assignments: Map<ModelRole, com.socialsim.app.ai.model.ModelAssignment>,
+    validationResults: Map<ModelRole, ModelFileInfo>,
+    localDreamStatusMessage: String,
+    localDreamReady: Boolean,
+    pickerMessage: String?,
+    onChooseModel: (ModelRole) -> Unit,
+    onRemoveModel: (ModelRole) -> Unit,
+    onCheckLocalDream: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        LockerHeader(
+            title = "AI Models & Image Gen",
+            subtitle = "Four independent AI roles",
+            onBack = onBack
+        )
+
+        ModelRole.entries.forEach { role ->
+            val assignment = assignments[role]
+            val validation = validationResults[role]
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = role.displayName,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    Text(
+                        text = role.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (role.usesGguf) {
+                        Text(
+                            text = when {
+                                assignment == null -> "Not assigned"
+                                validation == null -> "Checking assigned model..."
+                                validation.isValidGguf ->
+                                    "READY — GGUF passed validation. The model loads only when needed."
+                                else -> validation.validationMessage
+                            },
+                            color = if (validation?.isValidGguf == true) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+
+                        if (assignment != null) {
+                            Text(
+                                text = "File: ${assignment.displayName}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+
+                            Text(
+                                text = "Size: ${
+                                    "%.2f".format(
+                                        assignment.fileSizeBytes /
+                                            (1024.0 * 1024.0 * 1024.0)
+                                    )
+                                } GB",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
-                    ) {
-                        Text("OK")
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onChooseModel(role)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    if (assignment == null) {
+                                        "Choose GGUF"
+                                    } else {
+                                        "Replace Model"
+                                    }
+                                )
+                            }
+
+                            if (assignment != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onRemoveModel(role)
+                                    }
+                                ) {
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = localDreamStatusMessage,
+                            color = if (localDreamReady) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+
+                        Text(
+                            text = "Local Dream runs separately from GGUF models.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        OutlinedButton(
+                            onClick = onCheckLocalDream,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Check Local Dream")
+                        }
                     }
                 }
-            )
-        }
-    }
-}
-
-@Composable
-private fun CharacterManagementCard(
-    character: CharacterEntity,
-    autonomySettingsStore: AutonomySettingsStore,
-    presenceStore: CharacterPresenceStore,
-    onEdit: () -> Unit,
-    onReset: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = character.displayName,
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            Text(
-                text = "@${character.username}",
-                style = MaterialTheme.typography.bodyMedium
-            )
-
-            Text(
-                text = if (character.isMajorCharacter) {
-                    "Major Character"
-                } else {
-                    "NPC"
-                },
-                style = MaterialTheme.typography.bodySmall
-            )
-
-            Text(
-                text = if (character.isPaused) {
-                    "Paused in character settings"
-                } else if (character.isActive) {
-                    "Active character"
-                } else {
-                    "Inactive character"
-                },
-                style = MaterialTheme.typography.bodySmall
-            )
-
-            CharacterAutonomyControl(
-                character = character,
-                settingsStore = autonomySettingsStore
-            )
-
-            CharacterPresenceControls(
-                character = character,
-                presenceStore = presenceStore
-            )
-
-            OutlinedButton(
-                onClick = onEdit,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Edit Character")
             }
+        }
 
-            OutlinedButton(
-                onClick = onReset,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Reset to Original Snapshot")
+        pickerMessage?.let {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = it,
+                    modifier = Modifier.padding(14.dp),
+                    style = MaterialTheme.typography.bodyMedium
+                )
             }
         }
     }
 }
 
 @Composable
-private fun CharacterAutonomyControl(
-    character: CharacterEntity,
-    settingsStore: AutonomySettingsStore
+private fun AutonomyLocker(
+    autonomySettings: AutonomySettings,
+    allRequiredModelsReady: Boolean,
+    requiredRoles: List<ModelRole>,
+    assignments: Map<ModelRole, *>,
+    validationResults: Map<ModelRole, ModelFileInfo>,
+    runtimeState: LlamaRuntimeState,
+    runtimeMessage: String,
+    activeModelName: String?,
+    manualCycleRunning: Boolean,
+    manualCycleMessage: String,
+    onGlobalAutonomyChanged: (Boolean) -> Unit,
+    onIntervalChanged: (Int) -> Unit,
+    onCatchUpChanged: (Boolean) -> Unit,
+    onMaxCatchUpChanged: (Int) -> Unit,
+    onMaxActionsChanged: (Int) -> Unit,
+    onRunManualCycle: () -> Unit,
+    onBack: () -> Unit
 ) {
-    val enabled by settingsStore
-        .characterAutonomyEnabled(character.id)
-        .collectAsState(initial = true)
-
-    val scope = rememberCoroutineScope()
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                "Individual Autonomy",
-                style = MaterialTheme.typography.bodyMedium
-            )
-
-            Text(
-                text = when {
-                    !character.isActive ->
-                        "Character is inactive; the worker will skip it."
-
-                    character.isPaused ->
-                        "Character is paused; this setting will not override that pause."
-
-                    enabled ->
-                        "This character may act autonomously when global autonomy is on."
-
-                    else ->
-                        "Autonomous actions are disabled for this character."
-                },
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        Switch(
-            checked = enabled,
-            onCheckedChange = { checked ->
-                scope.launch {
-                    settingsStore.setCharacterAutonomyEnabled(
-                        character.id,
-                        checked
-                    )
-                }
-            }
+        LockerHeader(
+            title = "Autonomy & Presence",
+            subtitle = "Global activity and scheduling controls",
+            onBack = onBack
         )
-    }
-}
 
-@Composable
-private fun CharacterPresenceControls(
-    character: CharacterEntity,
-    presenceStore: CharacterPresenceStore
-) {
-    val scope = rememberCoroutineScope()
-
-    val initialSnapshot = remember(character.id) {
-        CharacterPresenceSnapshot(
-            characterId = character.id,
-            presence = CharacterPresence.ACTIVE,
-            sleepSchedule = com.socialsim.app.data.repository.CharacterSleepSchedule(),
-            awayUntil = null,
-            wakeTransitionUntil = null,
-            wakeOverrideUntil = null,
-            lastEvaluatedAt = 0L
-        )
-    }
-
-    val snapshot by presenceStore
-        .observeSnapshot(character.id)
-        .collectAsState(initial = initialSnapshot)
-
-    var startTime by rememberSaveable(character.id) {
-        mutableStateOf(snapshot.sleepSchedule.startTime)
-    }
-
-    var endTime by rememberSaveable(character.id) {
-        mutableStateOf(snapshot.sleepSchedule.endTime)
-    }
-
-    var actionMessage by remember(character.id) {
-        mutableStateOf<String?>(null)
-    }
-
-    var isSaving by remember(character.id) {
-        mutableStateOf(false)
-    }
-
-    LaunchedEffect(character.id) {
-        presenceStore.refreshPresence(character.id)
-    }
-
-    LaunchedEffect(
-        snapshot.sleepSchedule.startTime,
-        snapshot.sleepSchedule.endTime
-    ) {
-        startTime = snapshot.sleepSchedule.startTime
-        endTime = snapshot.sleepSchedule.endTime
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Text(
-                text = "Character Presence",
-                style = MaterialTheme.typography.titleSmall
-            )
-
-            Row(
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CharacterPresenceIndicator(
-                    presence = snapshot.presence,
-                    indicatorSize = 11.dp,
-                    showLabel = true
+                Text(
+                    text = "Model readiness gate",
+                    style = MaterialTheme.typography.titleMedium
                 )
 
-                Spacer(
-                    modifier = Modifier.weight(1f)
+                if (allRequiredModelsReady) {
+                    Text(
+                        text = "READY — all three required GGUF files passed validation.",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Text(
+                        text = "Waiting for all required GGUF models to be assigned and validated.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                requiredRoles.forEach { role ->
+                    val ready = validationResults[role]?.isValidGguf == true
+
+                    Text(
+                        text = "${if (ready) "✓" else "○"} ${role.displayName}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Runtime status",
+                    style = MaterialTheme.typography.titleMedium
                 )
 
                 Text(
-                    text = if (character.isActive) {
-                        "Character enabled"
-                    } else {
-                        "Character inactive"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = runtimeState.name,
+                    style = MaterialTheme.typography.bodyMedium
                 )
-            }
 
-            Text(
-                text = when (snapshot.presence) {
-                    CharacterPresence.ACTIVE ->
-                        "Available for normal social activity and immediate messages."
+                Text(
+                    text = runtimeMessage,
+                    style = MaterialTheme.typography.bodySmall
+                )
 
-                    CharacterPresence.AWAY ->
-                        "Temporarily unavailable. Incoming messages remain pending."
-
-                    CharacterPresence.OFFLINE ->
-                        "Sleeping or offline. Autonomous actions and immediate replies are skipped."
-                },
-                style = MaterialTheme.typography.bodySmall
-            )
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            Text(
-                text = "Sleep schedule",
-                style = MaterialTheme.typography.titleSmall
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f)
-                ) {
+                activeModelName?.let {
                     Text(
-                        text = "Enable sleep schedule",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-
-                    Text(
-                        text = "Uses your device's local time.",
+                        text = "Active model: $it",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
 
-                Switch(
-                    checked = snapshot.sleepSchedule.enabled,
-                    onCheckedChange = { enabled ->
-                        scope.launch {
-                            isSaving = true
-                            actionMessage = null
-
-                            try {
-                                presenceStore.setSleepSchedule(
-                                    characterId = character.id,
-                                    enabled = enabled,
-                                    startTime = startTime,
-                                    endTime = endTime
-                                )
-
-                                actionMessage =
-                                    if (enabled) {
-                                        "Sleep schedule enabled."
-                                    } else {
-                                        "Sleep schedule disabled."
-                                    }
-                            } catch (exception: Exception) {
-                                actionMessage =
-                                    exception.message
-                                        ?: "Could not update the sleep schedule."
-                            } finally {
-                                isSaving = false
-                            }
-                        }
-                    }
-                )
+                if (
+                    runtimeState == LlamaRuntimeState.LOADING_MODEL ||
+                    runtimeState == LlamaRuntimeState.GENERATING ||
+                    runtimeState == LlamaRuntimeState.UNLOADING ||
+                    runtimeState == LlamaRuntimeState.LIBRARY_LOADING
+                ) {
+                    CircularProgressIndicator()
+                }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = startTime,
-                    onValueChange = {
-                        startTime = it
-                        actionMessage = null
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text("Sleep starts")
-                    },
-                    placeholder = {
-                        Text("23:00")
-                    },
-                    singleLine = true,
-                    enabled = !isSaving
-                )
-
-                OutlinedTextField(
-                    value = endTime,
-                    onValueChange = {
-                        endTime = it
-                        actionMessage = null
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text("Wake time")
-                    },
-                    placeholder = {
-                        Text("07:00")
-                    },
-                    singleLine = true,
-                    enabled = !isSaving
-                )
-            }
-
-            Text(
-                text = "Use 24-hour HH:mm format, for example 23:00 and 07:00. Overnight schedules are supported.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Button(
-                onClick = {
-                    scope.launch {
-                        isSaving = true
-                        actionMessage = null
-
-                        try {
-                            presenceStore.setSleepSchedule(
-                                characterId = character.id,
-                                enabled = snapshot.sleepSchedule.enabled,
-                                startTime = startTime.trim(),
-                                endTime = endTime.trim()
-                            )
-
-                            actionMessage = "Sleep schedule saved."
-                        } catch (exception: Exception) {
-                            actionMessage =
-                                exception.message
-                                    ?: "Invalid time. Use HH:mm, such as 23:00."
-                        } finally {
-                            isSaving = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !isSaving
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    if (isSaving) {
-                        "Saving..."
-                    } else {
-                        "Save Sleep Schedule"
-                    }
+                    text = "Global Autonomy",
+                    style = MaterialTheme.typography.titleMedium
                 )
-            }
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            Text(
-                text = "Presence administration",
-                style = MaterialTheme.typography.titleSmall
-            )
-
-            Text(
-                text = "These controls affect this character's social availability. Scheduled sleep still takes priority over temporary Away status.",
-                style = MaterialTheme.typography.bodySmall
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                presenceStore.setAwayUntil(
-                                    characterId = character.id,
-                                    untilEpochMillis =
-                                        System.currentTimeMillis() +
-                                            60L * 60L * 1000L
-                                )
-
-                                actionMessage =
-                                    "Character marked Away for one hour, unless scheduled sleep begins first."
-                            } catch (exception: Exception) {
-                                actionMessage =
-                                    exception.message
-                                        ?: "Could not mark character Away."
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = character.isActive
-                ) {
-                    Text("Away 1 hour")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                presenceStore.clearAway(character.id)
-                                actionMessage =
-                                    "Temporary Away status cleared."
-                            } catch (exception: Exception) {
-                                actionMessage =
-                                    exception.message
-                                        ?: "Could not clear Away status."
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = character.isActive
-                ) {
-                    Text("Clear Away")
-                }
-            }
-
-            if (snapshot.presence == CharacterPresence.OFFLINE) {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                presenceStore.wakeUp(character.id)
-                                actionMessage =
-                                    "Wake-up started. The character will remain Away during the five-minute transition."
-                            } catch (exception: Exception) {
-                                actionMessage =
-                                    exception.message
-                                        ?: "Could not start the wake-up transition."
-                            }
-                        }
-                    },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = character.isActive
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Wake Up Character")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (autonomySettings.isEnabled) {
+                                "Enabled — background character activity is allowed."
+                            } else {
+                                "Disabled — autonomous actions are paused globally."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    Switch(
+                        checked = autonomySettings.isEnabled,
+                        enabled = autonomySettings.isEnabled ||
+                            allRequiredModelsReady,
+                        onCheckedChange = onGlobalAutonomyChanged
+                    )
+                }
+
+                if (!allRequiredModelsReady && !autonomySettings.isEnabled) {
+                    Text(
+                        text = "Global Autonomy stays locked until all three required GGUF files are validated.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Manual autonomy cycle",
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                Text(
+                    text = "Run one immediate cycle using the configured maximum actions. This does not advance the scheduled offline catch-up checkpoint.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                Button(
+                    onClick = onRunManualCycle,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = autonomySettings.isEnabled &&
+                        allRequiredModelsReady &&
+                        !manualCycleRunning
+                ) {
+                    Text(
+                        if (manualCycleRunning) {
+                            "Autonomy Cycle Running..."
+                        } else {
+                            "Run Autonomy Cycle Now"
+                        }
+                    )
+                }
+
+                if (manualCycleRunning) {
+                    CircularProgressIndicator()
+                }
+
+                Text(
+                    text = manualCycleMessage,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+
+                if (!autonomySettings.isEnabled) {
+                    Text(
+                        text = "Enable Global Autonomy before starting a manual cycle.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else if (!allRequiredModelsReady) {
+                    Text(
+                        text = "The manual cycle is locked until all three required GGUF files are validated.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
+        }
 
-            if (actionMessage != null) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 Text(
-                    text = actionMessage.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                    text = "Scheduling & catch-up limits",
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                NumberSettingRow(
+                    title = "Autonomy interval",
+                    value = "${autonomySettings.intervalMinutes} minutes",
+                    description = "How often background autonomy is scheduled.",
+                    canDecrease = autonomySettings.intervalMinutes >
+                        AutonomySettingsStore.MIN_INTERVAL_MINUTES,
+                    canIncrease = autonomySettings.intervalMinutes <
+                        AutonomySettingsStore.MAX_INTERVAL_MINUTES,
+                    onDecrease = {
+                        onIntervalChanged(
+                            (autonomySettings.intervalMinutes - 15)
+                                .coerceAtLeast(
+                                    AutonomySettingsStore.MIN_INTERVAL_MINUTES
+                                )
+                        )
+                    },
+                    onIncrease = {
+                        onIntervalChanged(
+                            (autonomySettings.intervalMinutes + 15)
+                                .coerceAtMost(
+                                    AutonomySettingsStore.MAX_INTERVAL_MINUTES
+                                )
+                        )
+                    }
+                )
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Offline catch-up")
+                        Text(
+                            text = "Simulate limited activity from time spent away.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    Switch(
+                        checked = autonomySettings.catchUpEnabled,
+                        onCheckedChange = onCatchUpChanged
+                    )
+                }
+
+                NumberSettingRow(
+                    title = "Maximum catch-up",
+                    value = "${autonomySettings.maxCatchUpHours} hours",
+                    description = "Maximum offline time considered per cycle.",
+                    canDecrease = autonomySettings.maxCatchUpHours >
+                        AutonomySettingsStore.MIN_CATCH_UP_HOURS,
+                    canIncrease = autonomySettings.maxCatchUpHours <
+                        AutonomySettingsStore.MAX_CATCH_UP_HOURS,
+                    onDecrease = {
+                        onMaxCatchUpChanged(
+                            (autonomySettings.maxCatchUpHours - 1)
+                                .coerceAtLeast(
+                                    AutonomySettingsStore.MIN_CATCH_UP_HOURS
+                                )
+                        )
+                    },
+                    onIncrease = {
+                        onMaxCatchUpChanged(
+                            (autonomySettings.maxCatchUpHours + 1)
+                                .coerceAtMost(
+                                    AutonomySettingsStore.MAX_CATCH_UP_HOURS
+                                )
+                        )
+                    }
+                )
+
+                NumberSettingRow(
+                    title = "Maximum actions per cycle",
+                    value = autonomySettings.maxActionsPerCycle.toString(),
+                    description = "Limits autonomous actions in one cycle.",
+                    canDecrease = autonomySettings.maxActionsPerCycle >
+                        AutonomySettingsStore.MIN_ACTIONS_PER_CYCLE,
+                    canIncrease = autonomySettings.maxActionsPerCycle <
+                        AutonomySettingsStore.MAX_ACTIONS_PER_CYCLE,
+                    onDecrease = {
+                        onMaxActionsChanged(
+                            (autonomySettings.maxActionsPerCycle - 1)
+                                .coerceAtLeast(
+                                    AutonomySettingsStore.MIN_ACTIONS_PER_CYCLE
+                                )
+                        )
+                    },
+                    onIncrease = {
+                        onMaxActionsChanged(
+                            (autonomySettings.maxActionsPerCycle + 1)
+                                .coerceAtMost(
+                                    AutonomySettingsStore.MAX_ACTIONS_PER_CYCLE
+                                )
+                        )
+                    }
                 )
             }
         }
+
+        Text(
+            text = "Individual character autonomy, sleep schedules, and presence controls are available from each character's administration page.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
- 
+
+@Composable
+private fun DataStorageLocker(
+    onOpenBackupRestore: () -> Unit,
+    onOpenStorageManagement: () -> Unit,
+    onOpenMemoryManagement: () -> Unit,
+    onOpenFullReset: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        LockerHeader(
+            title = "Data, Storage & Reset",
+            subtitle = "Protect and manage your local SocialSim data",
+            onBack = onBack
+        )
+
+        ManageLockerCard(
+            title = "Backup & Restore",
+            description = "Create a backup or restore a previous SocialSim backup.",
+            icon = "📦",
+            onClick = onOpenBackupRestore
+        )
+
+        ManageLockerCard(
+            title = "Storage Management",
+            description = "Review local storage usage and manage stored media.",
+            icon = "💾",
+            onClick = onOpenStorageManagement
+        )
+
+        ManageLockerCard(
+            title = "Memory Management",
+            description = "Review character memories, pinned memories, and private diaries.",
+            icon = "🧠",
+            onClick = onOpenMemoryManagement
+        )
+
+        ManageLockerCard(
+            title = "Snapshot & Full Reset",
+            description = "Character snapshot reset is available inside each character's admin detail. Open the full-reset workflow here.",
+            icon = "↺",
+            onClick = onOpenFullReset
+        )
+
+        Text(
+            text = "Character snapshot reset restores that character's saved original profile, memories, and relationships. It does not change the Room database version.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun LockerHeader(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = onBack,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("‹  Back to Manage")
+        }
+
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall
+        )
+
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun NumberSettingRow(
+    title: String,
+    value: String,
+    description: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        OutlinedButton(
+            onClick = onDecrease,
+            enabled = canDecrease
+        ) {
+            Text("−")
+        }
+
+        OutlinedButton(
+            onClick = onIncrease,
+            enabled = canIncrease
+        ) {
+            Text("+")
+        }
+    }
+}
