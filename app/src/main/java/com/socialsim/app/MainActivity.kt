@@ -532,11 +532,12 @@ private fun SocialSimApp(
         MajorAIModerationRepository(
             postDao = database.postDao(),
             accountDao = database.accountDao(),
-            characterDao = database.characterDao()
+            characterDao = database.characterDao(),
+            interactionDao = database.postInteractionDao()
         )
     }
 
-    val relationshipRepository = remember(database) {
+        val relationshipRepository = remember(database) {
         RelationshipRepository(
             characterDao = database.characterDao(),
             relationshipDao = database.relationshipDao(),
@@ -652,6 +653,7 @@ private fun SocialSimApp(
             selectedPostId = null
         }
     }
+
     // Part 2 of 2
 // File: app/src/main/java/com/socialsim/app/MainActivity.kt
 
@@ -773,7 +775,7 @@ private fun SocialSimApp(
         closeAccountProfile()
     }
 
-    /*
+        /*
      * The drawer wraps the main scaffold so the active avatar
      * can open it from the top-left of the app.
      */
