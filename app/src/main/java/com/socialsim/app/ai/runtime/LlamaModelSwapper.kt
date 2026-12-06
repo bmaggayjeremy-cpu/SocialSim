@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ai.runtime
 
 import android.app.ActivityManager
@@ -16,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -26,7 +26,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
+
+enum class LlamaGenerationPriority {
+    NORMAL,
+    DIRECT_MESSAGE
+}
 
 class LlamaModelSwapper(
     context: Context,
@@ -53,6 +59,8 @@ class LlamaModelSwapper(
          * so another swapper cannot replace or unload its model.
          */
         private val nativeModelMutex = Mutex()
+        private val requestAdmissionMutex = Mutex()
+        private val directMessageWaiters = AtomicInteger(0)
 
         /*
          * These fields describe the one process-wide native model.
@@ -78,11 +86,9 @@ class LlamaModelSwapper(
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /*
-     * Request queues remain instance-local.
-     *
-     * The process-wide mutex above serializes native model access
-     * between these queues, including foreground and background
-     * LlamaModelSwapper instances.
+     * Normal request queues remain instance-local.
+     * Direct-message requests bypass this queue and enter the
+     * process-wide priority gate directly.
      */
     private val requestQueue =
         Channel<SwapRequest>(Channel.UNLIMITED)
@@ -101,6 +107,7 @@ class LlamaModelSwapper(
             val maxTokens: Int,
             val contextSize: Int,
             val threadCount: Int,
+            val priority: LlamaGenerationPriority,
             val completion: CompletableDeferred<Result<String>>
         ) : SwapRequest()
 
@@ -124,7 +131,8 @@ class LlamaModelSwapper(
         prompt: String,
         maxTokens: Int = 256,
         contextSize: Int = DEFAULT_CONTEXT_SIZE,
-        threadCount: Int = defaultThreadCount()
+        threadCount: Int = defaultThreadCount(),
+        priority: LlamaGenerationPriority = LlamaGenerationPriority.NORMAL
     ): Result<String> {
 
         if (closed.get()) {
@@ -159,6 +167,30 @@ class LlamaModelSwapper(
             )
         }
 
+        /*
+         * Direct-message requests bypass this instance's FIFO queue.
+         * This is essential: a DM must not sit behind an autonomy
+         * request waiting in the same swapper's queue. The shared
+         * admission gate still serializes all native access.
+         */
+        if (priority == LlamaGenerationPriority.DIRECT_MESSAGE) {
+            val request = SwapRequest.Generate(
+                role = role,
+                prompt = prompt,
+                maxTokens = maxTokens,
+                contextSize = contextSize,
+                threadCount = threadCount,
+                priority = priority,
+                completion = CompletableDeferred()
+            )
+
+            return try {
+                Result.success(processGeneration(request))
+            } catch (exception: Exception) {
+                Result.failure(exception)
+            }
+        }
+
         val completion =
             CompletableDeferred<Result<String>>()
 
@@ -170,6 +202,7 @@ class LlamaModelSwapper(
                     maxTokens = maxTokens,
                     contextSize = contextSize,
                     threadCount = threadCount,
+                    priority = priority,
                     completion = completion
                 )
             )
@@ -245,7 +278,9 @@ class LlamaModelSwapper(
                          * Explicit unload is also process-wide.
                          * It waits until any active generation finishes.
                          */
-                        nativeModelMutex.withLock {
+                        withNativeModelLock(
+                            LlamaGenerationPriority.NORMAL
+                        ) {
                             unloadActiveModelInternal()
                         }
 
@@ -265,7 +300,9 @@ class LlamaModelSwapper(
                          * Shutdown releases the shared native model
                          * only after any other swapper finishes using it.
                          */
-                        nativeModelMutex.withLock {
+                        withNativeModelLock(
+                            LlamaGenerationPriority.NORMAL
+                        ) {
                             unloadActiveModelInternal()
                         }
 
@@ -297,7 +334,7 @@ class LlamaModelSwapper(
          * No other LlamaModelSwapper instance can load, generate
          * with, or unload the native model until this block exits.
          */
-        return nativeModelMutex.withLock {
+        return withNativeModelLock(request.priority) {
 
             try {
 
@@ -425,6 +462,78 @@ class LlamaModelSwapper(
 
                 throw exception
             }
+        }
+    }
+
+    /**
+     * True while at least one high-priority direct-message generation
+     * is waiting to acquire the process-wide native model.
+     */
+    fun hasPendingDirectMessageRequests(): Boolean {
+        return directMessageWaiters.get() > 0
+    }
+
+    /**
+     * Acquires the one process-wide native model lock with DM priority.
+     *
+     * The native lock remains held for the complete block, including
+     * model switching and the synchronous llama.cpp generation call.
+     * A native call already in progress is never force-cancelled.
+     */
+    private suspend fun <T> withNativeModelLock(
+        priority: LlamaGenerationPriority,
+        block: suspend () -> T
+    ): T {
+        val isDirectMessage =
+            priority == LlamaGenerationPriority.DIRECT_MESSAGE
+
+        if (isDirectMessage) {
+            directMessageWaiters.incrementAndGet()
+        }
+
+        var acquired = false
+
+        try {
+            while (!acquired) {
+                requestAdmissionMutex.withLock {
+                    if (
+                        !isDirectMessage &&
+                        directMessageWaiters.get() > 0
+                    ) {
+                        return@withLock
+                    }
+
+                    nativeModelMutex.lock()
+
+                    /*
+                     * A DM may have arrived while this normal request
+                     * was suspended waiting for nativeModelMutex.
+                     * Release immediately instead of starting autonomy.
+                     */
+                    if (
+                        !isDirectMessage &&
+                        directMessageWaiters.get() > 0
+                    ) {
+                        nativeModelMutex.unlock()
+                    } else {
+                        acquired = true
+                    }
+                }
+
+                if (!acquired) {
+                    delay(8L)
+                }
+            }
+        } finally {
+            if (isDirectMessage) {
+                directMessageWaiters.decrementAndGet()
+            }
+        }
+
+        try {
+            return block()
+        } finally {
+            nativeModelMutex.unlock()
         }
     }
 
@@ -733,4 +842,3 @@ class LlamaModelSwapper(
         ).coerceIn(1, MAX_DEFAULT_THREADS)
     }
 }
- 
