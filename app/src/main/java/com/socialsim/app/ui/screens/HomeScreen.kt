@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.text.format.DateUtils
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,12 +18,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -34,15 +42,17 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -56,12 +66,17 @@ import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.UnreadCountRepository
 import com.socialsim.app.ui.components.UnreadCountBadge
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+
+private val HomeMutedColor = Color(0xFF71767B)
+private val HomeLikedColor = Color(0xFFF91880)
+private val HomeRepostedColor = Color(0xFF00BA7C)
 
 @Composable
 fun HomeScreen(
@@ -71,119 +86,83 @@ fun HomeScreen(
 ) {
     val feedPosts by postRepository.publicTimeline
         .collectAsStateWithLifecycle(initialValue = emptyList())
-
     val activeAccountIdValue by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
-
     val requestedAccountId = activeAccountIdValue.orEmpty()
     val context = LocalContext.current
-
     val database = remember(context) {
         AppDatabase.getDatabase(context.applicationContext)
     }
-
-    val accounts by database.accountDao()
-        .getAll()
+    val accounts by database.accountDao().getAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val characterLinks by database.characterAccountLinkDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val characters by database.characterDao().getAll()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val characterLinks by database.characterAccountLinkDao()
-        .observeAll()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val characters by database.characterDao()
-        .getAll()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-
-    /*
-     * Only accounts linked to active Major Characters are added
-     * to the selectable AI identity set. NPC and unlinked AI
-     * accounts are deliberately excluded.
-     */
-    val majorCharacterAccountIds = remember(
-        characterLinks,
-        characters
-    ) {
+    val majorCharacterAccountIds = remember(characterLinks, characters) {
         val charactersById = characters.associateBy { it.id }
-
         characterLinks.mapNotNull { link ->
             val character = charactersById[link.characterId]
-
-            if (
-                character != null &&
-                character.isActive &&
-                character.isMajorCharacter
-            ) {
+            if (character != null && character.isActive && character.isMajorCharacter) {
                 link.accountId
-            } else {
-                null
-            }
+            } else null
         }.toSet()
     }
-
     val activeAccount = accounts.firstOrNull { account ->
-        account.id == requestedAccountId &&
-            activeIdentityStore.isSelectableIdentity(
-                account = account,
-                majorCharacterAccountIds = majorCharacterAccountIds
-            )
+        account.id == requestedAccountId && activeIdentityStore.isSelectableIdentity(
+            account = account,
+            majorCharacterAccountIds = majorCharacterAccountIds
+        )
     }
-
-    /*
-     * An invalid, inactive, NPC, or unlinked AI selection is
-     * treated as no active identity by this screen.
-     */
     val selectedAccountId = activeAccount?.id.orEmpty()
-
-    val activeCharacterId = remember(
-        selectedAccountId,
-        characterLinks,
-        characters
-    ) {
-        if (selectedAccountId.isBlank()) {
-            null
-        } else {
+    val activeCharacterId = remember(selectedAccountId, characterLinks, characters) {
+        if (selectedAccountId.isBlank()) null else {
             val charactersById = characters.associateBy { it.id }
-
             characterLinks.firstOrNull { link ->
                 link.accountId == selectedAccountId &&
-                    charactersById[link.characterId]?.let { character ->
-                        character.isActive && character.isMajorCharacter
+                    charactersById[link.characterId]?.let {
+                        it.isActive && it.isMajorCharacter
                     } == true
             }?.characterId
         }
     }
 
-    val notificationRepository = remember(database) {
-        NotificationRepository(database)
-    }
-
+    val notificationRepository = remember(database) { NotificationRepository(database) }
     val unreadCountRepository = remember(database, context) {
-        UnreadCountRepository(
-            database = database,
-            context = context.applicationContext
-        )
+        UnreadCountRepository(database, context.applicationContext)
     }
-
     val unreadNotificationsFlow = remember(
-        unreadCountRepository,
-        selectedAccountId,
-        activeAccount?.username
+        unreadCountRepository, selectedAccountId, activeAccount?.username
     ) {
         if (selectedAccountId.isNotBlank()) {
             unreadCountRepository.observeUnreadNotificationCount(
                 accountId = selectedAccountId,
                 accountHandle = activeAccount?.username.orEmpty()
             )
-        } else {
-            flowOf(0)
-        }
+        } else flowOf(0)
     }
-
     val unreadNotificationCount by unreadNotificationsFlow
         .collectAsStateWithLifecycle(initialValue = 0)
 
-    var showNotifications by rememberSaveable {
-        mutableStateOf(false)
+    var showNotifications by rememberSaveable { mutableStateOf(false) }
+    var selectedPostId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFeedTab by rememberSaveable { mutableStateOf(0) }
+    val homeListState = rememberLazyListState()
+    val postViewStore = remember(context) { PostViewStore(context.applicationContext) }
+
+    BackHandler(enabled = selectedPostId != null) {
+        selectedPostId = null
+    }
+
+    if (selectedPostId != null) {
+        PostDetailScreen(
+            postId = selectedPostId!!,
+            postRepository = postRepository,
+            activeIdentityStore = activeIdentityStore,
+            onBack = { selectedPostId = null }
+        )
+        return
     }
 
     if (showNotifications) {
@@ -191,9 +170,7 @@ fun HomeScreen(
             accountId = selectedAccountId,
             accountHandle = activeAccount?.username.orEmpty(),
             repository = notificationRepository,
-            onBack = {
-                showNotifications = false
-            },
+            onBack = { showNotifications = false },
             onOpenProfile = onOpenProfile
         )
         return
@@ -205,170 +182,103 @@ fun HomeScreen(
             followDao = database.followDao()
         )
     }
-
-    val followingIds by remember(
-        followRepository,
-        selectedAccountId
-    ) {
-        if (selectedAccountId.isBlank()) {
-            flowOf(emptySet())
-        } else {
-            followRepository.followingIds(selectedAccountId)
-        }
+    val followingIds by remember(followRepository, selectedAccountId) {
+        if (selectedAccountId.isBlank()) flowOf(emptySet())
+        else followRepository.followingIds(selectedAccountId)
     }.collectAsStateWithLifecycle(initialValue = emptySet())
 
-    var selectedFeedTab by rememberSaveable {
-        mutableStateOf(0)
-    }
-
-    val visibleFeedPosts = remember(
-        feedPosts,
-        followingIds,
-        selectedFeedTab
-    ) {
-        if (selectedFeedTab == 0) {
-            feedPosts
-        } else {
-            feedPosts.filter { feedPost ->
-                feedPost.author?.id?.let {
-                    it in followingIds
-                } == true
-            }
+    val visibleFeedPosts = remember(feedPosts, followingIds, selectedFeedTab) {
+        if (selectedFeedTab == 0) feedPosts else feedPosts.filter { feedPost ->
+            feedPost.author?.id?.let { it in followingIds } == true
         }
     }
 
     LazyColumn(
+        state = homeListState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            top = 12.dp,
-            bottom = 28.dp
-        ),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Home",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-
-                        Spacer(modifier = Modifier.height(5.dp))
-
-                        Text(
-                            text = "Your SocialSim world",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Home", style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground)
+                        Spacer(Modifier.height(5.dp))
+                        Text("Your SocialSim world", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-
                     Box {
-                        IconButton(
-                            onClick = {
-                                if (selectedAccountId.isNotBlank()) {
-                                    unreadCountRepository.markNotificationsRead(
-                                        selectedAccountId
-                                    )
-                                }
-                                showNotifications = true
+                        IconButton(onClick = {
+                            if (selectedAccountId.isNotBlank()) {
+                                unreadCountRepository.markNotificationsRead(selectedAccountId)
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Notifications,
-                                contentDescription = "Open notifications",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            showNotifications = true
+                        }) {
+                            Icon(Icons.Default.Notifications, contentDescription = "Open notifications",
+                                tint = MaterialTheme.colorScheme.primary)
                         }
-
                         UnreadCountBadge(
                             count = unreadNotificationCount,
                             modifier = Modifier.align(Alignment.TopEnd)
                         )
                     }
                 }
-
                 Text(
                     text = if (selectedAccountId.isBlank()) {
                         "Choose a MAIN, ALT, or Major Character identity to interact."
-                    } else {
-                        "Interacting as @${activeAccount?.username.orEmpty()}."
-                    },
+                    } else "Interacting as @${activeAccount?.username.orEmpty()}.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
         }
-
         item {
             TabRow(
                 selectedTabIndex = selectedFeedTab,
                 containerColor = MaterialTheme.colorScheme.background,
                 contentColor = MaterialTheme.colorScheme.primary
             ) {
-                Tab(
-                    selected = selectedFeedTab == 0,
-                    onClick = { selectedFeedTab = 0 },
-                    text = { Text("For you") }
-                )
-
-                Tab(
-                    selected = selectedFeedTab == 1,
-                    onClick = { selectedFeedTab = 1 },
-                    text = { Text("Following") }
-                )
+                Tab(selected = selectedFeedTab == 0, onClick = { selectedFeedTab = 0 }) {
+                    Text("For you")
+                }
+                Tab(selected = selectedFeedTab == 1, onClick = { selectedFeedTab = 1 }) {
+                    Text("Following")
+                }
             }
         }
-
         if (visibleFeedPosts.isEmpty()) {
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp)
-                ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp)) {
                     EmptySectionCard(
-                        title = if (selectedFeedTab == 0) {
-                            "Your timeline is empty"
-                        } else {
-                            "No posts from followed accounts yet"
-                        },
+                        title = if (selectedFeedTab == 0) "Your timeline is empty"
+                            else "No posts from followed accounts yet",
                         description = if (selectedFeedTab == 0) {
                             "Public posts will appear here as soon as an account shares something."
                         } else if (selectedAccountId.isBlank()) {
                             "Choose a MAIN, ALT, or Major Character identity to see its Following timeline."
-                        } else {
-                            "Follow accounts in Explore and their public posts will appear here."
-                        }
+                        } else "Follow accounts in Explore and their public posts will appear here."
                     )
                 }
             }
         } else {
-            items(
-                items = visibleFeedPosts,
-                key = { it.post.id }
-            ) { feedPost ->
+            items(items = visibleFeedPosts, key = { it.post.id }) { feedPost ->
                 FeedPostCard(
                     feedPost = feedPost,
                     postRepository = postRepository,
+                    postViewStore = postViewStore,
+                    postInteractionDao = database.postInteractionDao(),
                     selectedAccountId = selectedAccountId,
                     selectedCharacterId = activeCharacterId,
-                    onOpenProfile = onOpenProfile
+                    onOpenProfile = onOpenProfile,
+                    onOpenPost = { selectedPostId = it }
                 )
             }
         }
@@ -379,93 +289,61 @@ fun HomeScreen(
 private fun FeedPostCard(
     feedPost: FeedPost,
     postRepository: PostRepository,
+    postViewStore: PostViewStore,
+    postInteractionDao: com.socialsim.app.data.dao.PostInteractionDao,
     selectedAccountId: String,
     selectedCharacterId: String?,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onOpenPost: (String) -> Unit
 ) {
     val post = feedPost.post
-
     val displayName = feedPost.authorCharacter?.displayName
-        ?: feedPost.author?.displayName
-        ?: "Unknown account"
-
+        ?: feedPost.author?.displayName ?: "Unknown account"
     val username = feedPost.authorCharacter?.username
-        ?: feedPost.author?.username
-        ?: "unknown"
-
+        ?: feedPost.author?.username ?: "unknown"
     val authorAccountId = feedPost.author?.id
     val authorCharacterId = feedPost.authorCharacter?.id
-
-    val openAuthorProfile = {
-        authorAccountId
-            ?.takeIf { it.isNotBlank() }
-            ?.let(onOpenProfile)
-    }
-
     val likedFlow = remember(post.id, selectedAccountId) {
-        if (selectedAccountId.isBlank()) {
-            flowOf(false)
-        } else {
-            postRepository.isLiked(
-                post.id,
-                selectedAccountId
-            )
-        }
+        if (selectedAccountId.isBlank()) flowOf(false)
+        else postRepository.isLiked(post.id, selectedAccountId)
     }
-
-    val isLiked by likedFlow.collectAsStateWithLifecycle(
-        initialValue = false
-    )
-
-    val mediaUriFlow = remember(post.mediaReferenceId) {
+    val isLiked by likedFlow.collectAsStateWithLifecycle(initialValue = false)
+    val viewCount by remember(post.id) {
+        postViewStore.observeViewCount(post.id)
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    var isReposted by remember(post.id, selectedAccountId) { mutableStateOf(false) }
+    val mediaUri by remember(post.mediaReferenceId) {
         postRepository.mediaUriForPost(post.mediaReferenceId)
-    }
-
-    val mediaUri by mediaUriFlow.collectAsStateWithLifecycle(
-        initialValue = null
-    )
-
+    }.collectAsStateWithLifecycle(initialValue = null)
     val isVideo = remember(mediaUri, post.postType) {
-        post.postType.equals("VIDEO", true) ||
-            mediaUri?.let(::isVideoFile) == true
+        post.postType.equals("VIDEO", true) || mediaUri?.let(::isVideoFile) == true
     }
-
     val mediaBitmap = remember(mediaUri, isVideo) {
-        if (isVideo) {
-            null
-        } else {
-            mediaUri?.let { path ->
-                BitmapFactory.decodeFile(path)
-            }
+        if (isVideo) null else mediaUri?.let { path -> BitmapFactory.decodeFile(path) }
+    }
+    val scope = rememberCoroutineScope()
+    var showComments by rememberSaveable(post.id) { mutableStateOf(false) }
+    var statusMessage by remember(post.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(post.id, selectedAccountId) {
+        isReposted = if (selectedAccountId.isBlank()) false else {
+            postInteractionDao.getRepost(
+                originalPostId = post.id,
+                accountId = selectedAccountId
+            ) != null
         }
-    }
-
-    val coroutineScope = rememberCoroutineScope()
-
-    var showComments by rememberSaveable(post.id) {
-        mutableStateOf(false)
-    }
-
-    var statusMessage by remember(post.id) {
-        mutableStateOf<String?>(null)
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
+            .clickable { onOpenPost(post.id) }
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier.clickable(
-                    enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = { openAuthorProfile() }
-                )
-            ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
+                authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
+            }) {
                 SocialAvatar(
                     displayName = displayName,
                     accountId = authorAccountId,
@@ -473,40 +351,24 @@ private fun FeedPostCard(
                     size = 46.dp
                 )
             }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
+            Spacer(Modifier.width(10.dp))
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(
-                        enabled = !authorAccountId.isNullOrBlank(),
-                        onClick = { openAuthorProfile() }
-                    ),
+                modifier = Modifier.weight(1f).clickable(enabled = !authorAccountId.isNullOrBlank()) {
+                    authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
+                },
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                Text(
-                    text = "@$username · ${formatRelativePostDate(post.createdAt)}",
+                Text(displayName, style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface)
+                Text("@$username · ${formatRelativePostDate(post.createdAt)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-
         if (post.content.isNotBlank()) {
-            Text(
-                text = post.content,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Text(post.content, style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface)
         }
-
         if (!mediaUri.isNullOrBlank()) {
             if (isVideo) {
                 VideoPostPlayer(videoPath = mediaUri!!)
@@ -514,87 +376,97 @@ private fun FeedPostCard(
                 Image(
                     bitmap = mediaBitmap.asImageBitmap(),
                     contentDescription = "Photo attached to post",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
                         .clip(RoundedCornerShape(14.dp)),
                     contentScale = ContentScale.Fit
                 )
             } else {
-                Text(
-                    "This photo could not be displayed.",
+                Text("This photo could not be displayed.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-
         if (post.postType.equals("IMAGE", true)) {
-            Text(
-                "Photo",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("Photo", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (post.postType.equals("VIDEO", true)) {
-            Text(
-                "Video",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text("Video", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(
-                enabled = selectedAccountId.isNotBlank(),
-                onClick = {
-                    coroutineScope.launch {
-                        try {
-                            postRepository.toggleLike(
-                                postId = post.id,
-                                accountId = selectedAccountId
-                            )
-                            statusMessage = null
-                        } catch (exception: Exception) {
-                            statusMessage = exception.message
-                                ?: "Unable to update like."
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { showComments = !showComments }) {
+                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Reply",
+                        tint = HomeMutedColor)
+                }
+                Text(post.replyCount.toString(), style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = selectedAccountId.isNotBlank() && !isReposted,
+                    onClick = {
+                        scope.launch {
+                            try {
+                                val created = postRepository.repost(
+                                    postId = post.id,
+                                    accountId = selectedAccountId,
+                                    characterId = selectedCharacterId
+                                )
+                                if (created) isReposted = true
+                                statusMessage = if (created) "Reposted" else "Already reposted"
+                            } catch (exception: Exception) {
+                                statusMessage = exception.message ?: "Unable to repost."
+                            }
                         }
                     }
+                ) {
+                    Icon(Icons.Default.Repeat, contentDescription = "Repost",
+                        tint = if (isReposted) HomeRepostedColor else HomeMutedColor)
                 }
-            ) {
-                Text(
-                    if (isLiked) {
-                        "Liked · ${post.likeCount}"
-                    } else {
-                        "Like · ${post.likeCount}"
-                    }
-                )
+                Text(post.repostCount.toString(), style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor)
             }
-
-            TextButton(
-                onClick = { showComments = !showComments }
-            ) {
-                Text(
-                    if (showComments) {
-                        "Hide replies · ${post.replyCount}"
-                    } else {
-                        "Reply · ${post.replyCount}"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = selectedAccountId.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            try {
+                                postRepository.toggleLike(post.id, selectedAccountId)
+                                statusMessage = null
+                            } catch (exception: Exception) {
+                                statusMessage = exception.message ?: "Unable to update like."
+                            }
+                        }
                     }
-                )
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Like",
+                        tint = if (isLiked) HomeLikedColor else HomeMutedColor
+                    )
+                }
+                Text(post.likeCount.toString(), style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Visibility, contentDescription = "Views",
+                    tint = HomeMutedColor, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(viewCount.toString(), style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor)
             }
         }
-
-        statusMessage?.let { message ->
-            Text(
-                text = message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
+        statusMessage?.let {
+            Text(it, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
         }
-
         if (showComments) {
             CommentSection(
                 parentPostId = post.id,
@@ -605,35 +477,21 @@ private fun FeedPostCard(
             )
         }
     }
-
-    HorizontalDivider(
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant
-    )
+    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
-private fun VideoPostPlayer(
-    videoPath: String
-) {
+private fun VideoPostPlayer(videoPath: String) {
     AndroidView(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(250.dp)
-            .clip(RoundedCornerShape(14.dp)),
+        modifier = Modifier.fillMaxWidth().height(250.dp).clip(RoundedCornerShape(14.dp)),
         factory = { viewContext ->
             val videoView = VideoView(viewContext)
-            val mediaController = MediaController(viewContext)
-
-            mediaController.setAnchorView(videoView)
-            videoView.setMediaController(mediaController)
+            val controller = MediaController(viewContext)
+            controller.setAnchorView(videoView)
+            videoView.setMediaController(controller)
             videoView.setVideoPath(videoPath)
             videoView.tag = videoPath
-
-            videoView.setOnPreparedListener { mediaPlayer ->
-                mediaPlayer.isLooping = false
-            }
-
+            videoView.setOnPreparedListener { player -> player.isLooping = false }
             videoView
         },
         update = { videoView ->
@@ -646,19 +504,8 @@ private fun VideoPostPlayer(
 }
 
 private fun isVideoFile(path: String): Boolean {
-    val extension = File(path)
-        .extension
-        .lowercase(Locale.ROOT)
-
-    return extension in setOf(
-        "mp4",
-        "m4v",
-        "mov",
-        "3gp",
-        "3gpp",
-        "webm",
-        "mkv",
-        "avi"
+    return File(path).extension.lowercase(Locale.ROOT) in setOf(
+        "mp4", "m4v", "mov", "3gp", "3gpp", "webm", "mkv", "avi"
     )
 }
 
@@ -670,112 +517,61 @@ private fun CommentSection(
     selectedCharacterId: String?,
     onOpenProfile: (String) -> Unit
 ) {
-    val comments by postRepository
-        .commentsForPost(parentPostId)
+    val comments by postRepository.commentsForPost(parentPostId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+    var commentText by rememberSaveable(parentPostId) { mutableStateOf("") }
+    var replyTargetId by rememberSaveable(parentPostId) { mutableStateOf(parentPostId) }
+    var replyTargetLabel by rememberSaveable(parentPostId) { mutableStateOf("the post") }
+    var statusMessage by remember(parentPostId) { mutableStateOf<String?>(null) }
 
-    val coroutineScope = rememberCoroutineScope()
-
-    var commentText by rememberSaveable(parentPostId) {
-        mutableStateOf("")
-    }
-
-    var replyTargetId by rememberSaveable(parentPostId) {
-        mutableStateOf(parentPostId)
-    }
-
-    var replyTargetLabel by rememberSaveable(parentPostId) {
-        mutableStateOf("the post")
-    }
-
-    var statusMessage by remember(parentPostId) {
-        mutableStateOf<String?>(null)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(
-            text = "Replies",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Replies", style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface)
         if (comments.isEmpty()) {
-            Text(
-                text = "No replies yet. Start the conversation.",
+            Text("No replies yet. Start the conversation.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
+                style = MaterialTheme.typography.bodySmall)
         }
-
         comments.forEach { comment ->
             CommentRow(
                 comment = comment,
                 postRepository = postRepository,
                 onReply = {
                     replyTargetId = comment.post.id
-                    replyTargetLabel =
-                        comment.authorCharacter?.displayName
-                            ?: comment.author?.displayName
-                            ?: "this comment"
+                    replyTargetLabel = comment.authorCharacter?.displayName
+                        ?: comment.author?.displayName ?: "this comment"
                 },
                 onOpenProfile = onOpenProfile
             )
         }
-
         if (replyTargetId != parentPostId) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Replying to $replyTargetLabel",
+                Text("Replying to $replyTargetLabel",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                TextButton(
-                    onClick = {
-                        replyTargetId = parentPostId
-                        replyTargetLabel = "the post"
-                    }
-                ) {
-                    Text("Cancel")
-                }
+                    color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = {
+                    replyTargetId = parentPostId
+                    replyTargetLabel = "the post"
+                }) { Text("Cancel") }
             }
         }
-
         OutlinedTextField(
             value = commentText,
-            onValueChange = {
-                commentText = it
-                statusMessage = null
-            },
+            onValueChange = { commentText = it; statusMessage = null },
             modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text(
-                    if (replyTargetId == parentPostId) {
-                        "Write a reply"
-                    } else {
-                        "Write a response"
-                    }
-                )
-            },
+            label = { Text(if (replyTargetId == parentPostId) "Write a reply" else "Write a response") },
             minLines = 2,
             maxLines = 4
         )
-
         Button(
-            enabled = selectedAccountId.isNotBlank() &&
-                commentText.isNotBlank(),
+            enabled = selectedAccountId.isNotBlank() && commentText.isNotBlank(),
             onClick = {
                 val textToSend = commentText
                 val targetId = replyTargetId
-
-                coroutineScope.launch {
+                scope.launch {
                     try {
                         postRepository.createComment(
                             parentPostId = targetId,
@@ -783,34 +579,20 @@ private fun CommentSection(
                             characterId = selectedCharacterId,
                             content = textToSend
                         )
-
                         commentText = ""
                         replyTargetId = parentPostId
                         replyTargetLabel = "the post"
                         statusMessage = null
                     } catch (exception: Exception) {
-                        statusMessage = exception.message
-                            ?: "Unable to publish reply."
+                        statusMessage = exception.message ?: "Unable to publish reply."
                     }
                 }
             },
             modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (replyTargetId == parentPostId) {
-                    "Post reply"
-                } else {
-                    "Send response"
-                }
-            )
-        }
-
-        statusMessage?.let { message ->
-            Text(
-                text = message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
+        ) { Text(if (replyTargetId == parentPostId) "Post reply" else "Send response") }
+        statusMessage?.let {
+            Text(it, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -822,39 +604,20 @@ private fun CommentRow(
     onReply: () -> Unit,
     onOpenProfile: (String) -> Unit
 ) {
-    val replies by postRepository
-        .commentsForPost(comment.post.id)
+    val replies by postRepository.commentsForPost(comment.post.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-
     val displayName = comment.authorCharacter?.displayName
-        ?: comment.author?.displayName
-        ?: "Unknown account"
-
+        ?: comment.author?.displayName ?: "Unknown account"
     val username = comment.authorCharacter?.username
-        ?: comment.author?.username
-        ?: "unknown"
-
+        ?: comment.author?.username ?: "unknown"
     val authorAccountId = comment.author?.id
 
-    val openAuthorProfile = {
-        authorAccountId
-            ?.takeIf { it.isNotBlank() }
-            ?.let(onOpenProfile)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier.clickable(
-                    enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = { openAuthorProfile() }
-                )
-            ) {
+            Box(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
+                authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
+            }) {
                 SocialAvatar(
                     displayName = displayName,
                     accountId = authorAccountId,
@@ -862,83 +625,42 @@ private fun CommentRow(
                     size = 34.dp
                 )
             }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Column(
-                modifier = Modifier.clickable(
-                    enabled = !authorAccountId.isNullOrBlank(),
-                    onClick = { openAuthorProfile() }
-                ),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.labelLarge
-                )
-
-                Text(
-                    text = "@$username",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
+                authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
+            }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(displayName, style = MaterialTheme.typography.labelLarge)
+                Text("@$username", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-
-        Text(
-            text = comment.post.content,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-
-        TextButton(onClick = onReply) {
-            Text("Reply")
-        }
-
+        Text(comment.post.content, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface)
+        TextButton(onClick = onReply) { Text("Reply") }
         replies.forEach { reply ->
             val replyName = reply.authorCharacter?.displayName
-                ?: reply.author?.displayName
-                ?: "Unknown account"
-
+                ?: reply.author?.displayName ?: "Unknown account"
             val replyUsername = reply.authorCharacter?.username
-                ?: reply.author?.username
-                ?: "unknown"
-
+                ?: reply.author?.username ?: "unknown"
             val replyAccountId = reply.author?.id
-
-            Column(
-                modifier = Modifier.padding(
-                    start = 18.dp,
-                    bottom = 6.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
+            Column(modifier = Modifier.padding(start = 18.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    text = "↳ $replyName · @$replyUsername",
-                    modifier = Modifier.clickable(
-                        enabled = !replyAccountId.isNullOrBlank()
-                    ) {
-                        replyAccountId
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let(onOpenProfile)
+                    "↳ $replyName · @$replyUsername",
+                    modifier = Modifier.clickable(enabled = !replyAccountId.isNullOrBlank()) {
+                        replyAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                Text(
-                    text = reply.post.content,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Text(reply.post.content, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface)
             }
         }
     }
 }
 
-private fun formatRelativePostDate(
-    timestamp: Long
-): String {
+private fun formatRelativePostDate(timestamp: Long): String {
     return DateUtils.getRelativeTimeSpanString(
         timestamp,
         System.currentTimeMillis(),
