@@ -80,6 +80,7 @@ fun MessagesScreen(
     onOpenProfile: (String) -> Unit = {}
 ) {
     var selectedSection by remember { mutableStateOf("DIRECT") }
+    var isDirectConversationOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialRecipientAccountId) {
         if (!initialRecipientAccountId.isNullOrBlank()) {
@@ -91,28 +92,36 @@ fun MessagesScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .imePadding()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MessagesSectionTab(
-                title = "Messages",
-                selected = selectedSection == "DIRECT",
-                onClick = { selectedSection = "DIRECT" }
-            )
-            MessagesSectionTab(
-                title = "Groups",
-                selected = selectedSection == "GROUPS",
-                onClick = { selectedSection = "GROUPS" }
-            )
+        // Keep the section switcher on the inbox screen only.
+        // An open DM gets its own compact conversation header.
+        if (!isDirectConversationOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MessagesSectionTab(
+                    title = "Messages",
+                    selected = selectedSection == "DIRECT",
+                    onClick = {
+                        selectedSection = "DIRECT"
+                        isDirectConversationOpen = false
+                    }
+                )
+                MessagesSectionTab(
+                    title = "Groups",
+                    selected = selectedSection == "GROUPS",
+                    onClick = {
+                        selectedSection = "GROUPS"
+                        isDirectConversationOpen = false
+                    }
+                )
+            }
+            MessagesHairline()
         }
-
-        MessagesHairline()
 
         when (selectedSection) {
             "GROUPS" -> GroupChatScreen(
@@ -125,7 +134,10 @@ fun MessagesScreen(
                 activeIdentityStore = activeIdentityStore,
                 initialRecipientAccountId = initialRecipientAccountId,
                 onRecipientHandled = onRecipientHandled,
-                onOpenProfile = onOpenProfile
+                onOpenProfile = onOpenProfile,
+                onConversationVisibilityChanged = {
+                    isDirectConversationOpen = it
+                }
             )
         }
     }
@@ -172,7 +184,8 @@ private fun DirectMessagesContent(
     activeIdentityStore: ActiveIdentityStore,
     initialRecipientAccountId: String?,
     onRecipientHandled: () -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onConversationVisibilityChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -361,6 +374,10 @@ private fun DirectMessagesContent(
     }
 
     val recipientIsTyping by typingFlow.collectAsState(initial = false)
+
+    LaunchedEffect(selectedConversationId) {
+        onConversationVisibilityChanged(selectedConversationId != null)
+    }
 
     LaunchedEffect(selectedAccountId) {
         selectedConversationId = null
@@ -667,6 +684,8 @@ private fun DirectMessagesContent(
                 }
             }
 
+            // The compose action exists only in the inbox branch.
+            // It is therefore absent from an open conversation.
             FloatingActionButton(
                 onClick = {
                     showNewMessage = !showNewMessage
@@ -695,10 +714,14 @@ private fun DirectMessagesContent(
             }
         }
 
+        // Apply IME insets only to the active chat. The inbox/list must not
+        // inherit keyboard padding, and the composer remains attached to
+        // the bottom edge immediately above the keyboard.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
