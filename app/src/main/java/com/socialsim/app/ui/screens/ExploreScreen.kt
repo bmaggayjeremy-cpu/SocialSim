@@ -170,7 +170,7 @@ fun ExploreScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item {
-            Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(top = 2.dp, bottom = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("Explore", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
                 Text("Discover accounts and posts in your SocialSim world.", style = MaterialTheme.typography.bodySmall, color = ExploreMutedTextColor)
             }
@@ -203,7 +203,7 @@ fun ExploreScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             SocialAvatar(selectedAccount.displayName, selectedAccount.id, size = 48.dp)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(selectedAccount.displayName, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
@@ -327,7 +327,7 @@ fun ExploreScreen(
         if (statusMessage != null) {
             item { Text(statusMessage.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 12.dp)) }
         }
-        item { Spacer(Modifier.padding(bottom = 24.dp)) }
+        item { Spacer(Modifier.padding(bottom = 16.dp)) }
     }
 }
 
@@ -339,7 +339,7 @@ private fun ExploreFilterButton(label: String, selected: Boolean, onClick: () ->
 
 @Composable
 private fun ExploreSectionHeading(title: String, subtitle: String) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ExploreMutedTextColor)
     }
@@ -348,7 +348,7 @@ private fun ExploreSectionHeading(title: String, subtitle: String) {
 @Composable
 private fun TrendingTopicCard(topic: String, postCount: Int, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text("Trending topic", style = MaterialTheme.typography.labelSmall, color = ExploreMutedTextColor)
@@ -464,7 +464,7 @@ private fun DiscoverAccountRow(
     val coroutineScope = rememberCoroutineScope()
     var isProcessing by remember(account.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.clickable { onOpenProfile(account.id) }) {
                 SocialAvatar(displayName = account.displayName, accountId = account.id, size = 44.dp)
             }
@@ -512,4 +512,4 @@ private fun DiscoverAccountPresence(account: AccountEntity, database: AppDatabas
         presenceStore.observePresence(character.id).onStart { presenceStore.refreshPresence(character.id) }.collect { presence = it }
     }
     presence?.let { CharacterPresenceIndicator(presence = it, indicatorSize = 9.dp, showLabel = true) }
-}
+} 
