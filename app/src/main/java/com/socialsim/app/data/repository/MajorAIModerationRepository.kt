@@ -3,6 +3,7 @@ package com.socialsim.app.data.repository
 import com.socialsim.app.data.dao.AccountDao
 import com.socialsim.app.data.dao.CharacterDao
 import com.socialsim.app.data.dao.PostDao
+import com.socialsim.app.data.dao.PostInteractionDao
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.PostEntity
@@ -18,7 +19,8 @@ data class ModeratableMajorContent(
 class MajorAIModerationRepository(
     private val postDao: PostDao,
     private val accountDao: AccountDao,
-    private val characterDao: CharacterDao
+    private val characterDao: CharacterDao,
+    private val postInteractionDao: PostInteractionDao
 ) {
 
     /**
@@ -73,6 +75,9 @@ class MajorAIModerationRepository(
      * Archives content only when it still belongs to an AI account
      * and a major character.
      *
+     * The interaction DAO performs the archive and all affected
+     * parent/original count reconciliation in one Room transaction.
+     *
      * This check deliberately rejects NPCs and Main/Alt accounts.
      */
     suspend fun archiveMajorAIContent(postId: String) {
@@ -112,6 +117,12 @@ class MajorAIModerationRepository(
             "NPC content cannot be moderated through major AI controls."
         }
 
-        postDao.archive(postId)
+        val archived = postInteractionDao.archivePostAndUpdateCounts(
+            postId = postId
+        )
+
+        require(archived) {
+            "This content could not be archived because it is no longer available."
+        }
     }
 }
