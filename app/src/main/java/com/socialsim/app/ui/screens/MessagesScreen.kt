@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.model.CharacterPresence
@@ -1063,6 +1064,33 @@ private fun DirectMessagesContent(
                                         senderAccountId = accountId,
                                         content = content
                                     )
+
+                                    // Queue an immediate AI reply after the human message
+                                    // has been committed. The runtime coalesces rapid triggers
+                                    // per character and serializes model generation.
+                                    val senderType = activeAccount
+                                        ?.accountType
+                                        ?.trim()
+                                        ?.uppercase()
+                                    val aiRecipientId = otherAccount
+                                        ?.takeIf {
+                                            it.accountType.equals("AI", ignoreCase = true)
+                                        }
+                                        ?.id
+
+                                    if (
+                                        (senderType == "MAIN" || senderType == "ALT") &&
+                                        isAIConversation &&
+                                        !aiRecipientId.isNullOrBlank()
+                                    ) {
+                                        LiveAutonomyRuntime.requestDmReply(
+                                            conversationId = conversationId,
+                                            humanAccountId = accountId,
+                                            humanAccountType = senderType.orEmpty(),
+                                            aiAccountId = aiRecipientId
+                                        )
+                                    }
+
                                     messageText = ""
                                     statusMessage = ""
                                 } catch (exception: Exception) {
@@ -1432,4 +1460,4 @@ private fun MessagesHairline() {
             .height(1.dp)
             .background(MessagesDividerColor)
     )
-}
+} 
