@@ -55,7 +55,8 @@ class AutonomousAIActionEngine(
         val friendship: Double,
         val romance: Double,
         val rivalry: Double,
-        val conflict: Double
+        val conflict: Double,
+        val isObsessionSignal: Boolean = false
     )
 
     private data class ScoredPost(
@@ -443,7 +444,10 @@ class AutonomousAIActionEngine(
                     friendship = record.friendshipScore,
                     romance = record.romanceScore,
                     rivalry = record.rivalryScore,
-                    conflict = record.conflictScore
+                    conflict = record.conflictScore,
+                    isObsessionSignal = record.romanceScore >= 98.0 ||
+                        record.relationshipLabel.contains("OBSESS", ignoreCase = true) ||
+                        record.customLabel.contains("OBSESS", ignoreCase = true)
                 )
         }
 
@@ -734,6 +738,8 @@ class AutonomousAIActionEngine(
             appendLine()
 
             appendLine("RELEVANT RELATIONSHIPS:")
+            appendLine("Relationship directions are independent; these signals describe this character's feelings toward each named character.")
+            appendLine("Treat very high romance or an explicitly OBSESSED relationship label as an obsession signal, not as permission to override consent or safety.")
 
             if (relationships.isEmpty()) {
                 appendLine("No established relationships yet.")
@@ -748,6 +754,12 @@ class AutonomousAIActionEngine(
                         )
                     }
             }
+
+            relationships.values
+                .filter { it.isObsessionSignal }
+                .forEach {
+                    appendLine("OBSESSION SIGNAL: ${it.displayName} is a possible obsession target for this character. Consider fast replies, follow-up DMs, or indirect posts only when natural.")
+                }
 
             appendLine()
             appendLine("PERSONALIZED POST CANDIDATES:")
@@ -863,11 +875,31 @@ class AutonomousAIActionEngine(
             )
             appendLine()
 
+            appendLine("SOCIAL DRAMA AND RUMOR SIMULATION:")
+            appendLine("- Characters may independently spread, question, correct, or refuse to repeat fictional rumors when it fits their personality and relationships.")
+            appendLine("- Allow believable fictional cheating, betrayal, jealousy, misunderstandings, public callout threads, vague subtweets, thirst-trap overshares, and comment-section pile-ons.")
+            appendLine("- Characters may take sides based on their own friendships, rivalries, grudges, values, and evidence; do not make everyone agree.")
+            appendLine("- Keep scandals character-driven, varied, and consequential. Do not present unverified rumors as objective facts.")
+            appendLine("- A public post may be a vague subtweet, a callout, a rumor, or a dramatic overshare. A comment may support, challenge, defend, or pile on.")
+            appendLine("- Never expose or reproduce the contents of a private conversation as a real leaked DM. If a fictional leak is part of a story, use a clearly fictional paraphrase or invented snippet that is not taken from stored private messages.")
+            appendLine()
+            appendLine("OBSESSION BEHAVIOR:")
+            appendLine("- When a relationship is marked by an obsession signal, the character may prioritize that target, reply quickly, send a second or third follow-up DM when ignored, or make a vague post/subtweet about them.")
+            appendLine("- Keep these behaviors tied to the target and the character's established personality. Do not force obsession into unrelated interactions.")
+            appendLine("- Obsession is a fictional relationship dynamic; do not imply that the target has consented to romance.")
+            appendLine()
+            appendLine("UNFILTERED CHARACTER TRAITS:")
+            appendLine("Use every raw positive and negative trait below as authored. Do not discard, sanitize, average away, or replace unusual traits with generic personality labels.")
+            appendLine("Raw personality: ${character.personality}")
+            appendLine("Raw additional traits: ${character.additionalTraits}")
+            appendLine("Raw likes: ${character.likes}")
+            appendLine("Raw dislikes: ${character.dislikes}")
+            appendLine()
             appendLine("ACTION SELECTION:")
             appendLine(
                 "Choose one action that this character would naturally perform."
             )
-            appendLine("Allowed actions: POST, LIKE, COMMENT, DM, NONE.")
+            appendLine("Allowed actions: POST, LIKE, COMMENT, DM, NONE. Use POST and COMMENT for social drama, rumors, callouts, vague subtweets, overshares, and taking sides.")
             appendLine(
                 "Prefer a relevant action over an action performed only to stay active."
             )
@@ -1392,4 +1424,4 @@ class AutonomousAIActionEngine(
         detail =
             "The selected item was unavailable or was not an approved candidate."
     )
-}
+} 
