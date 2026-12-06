@@ -1,3 +1,4 @@
+
 package com.socialsim.app.data.repository
 
 import com.socialsim.app.data.dao.AccountDao
@@ -31,44 +32,81 @@ class PostRepository(
     val activeAccounts = accountDao.getActiveAccounts()
     val characters = characterDao.getAll()
 
+    /**
+     * A post is suitable for a standalone card when it has text
+     * or a media reference. Media-only posts remain valid.
+     */
+    private fun PostEntity.hasRenderableContent(): Boolean {
+        return content.isNotBlank() ||
+            !mediaReferenceId.isNullOrBlank()
+    }
+
+    private fun PostEntity.isRepostEntry(): Boolean {
+        return postType.equals("REPOST", ignoreCase = true)
+    }
+
+    private fun PostEntity.isReplyEntry(): Boolean {
+        return parentPostId != null &&
+            !isRepostEntry()
+    }
+
     val publicTimeline: Flow<List<FeedPost>> =
-        combine(postDao.getTimeline(), accountDao.getAll(), characterDao.getAll()) {
-                posts, accounts, characters ->
+        combine(
+            postDao.getTimeline(),
+            accountDao.getAll(),
+            characterDao.getAll()
+        ) { posts, accounts, characters ->
             val accountsById = accounts.associateBy { it.id }
             val charactersById = characters.associateBy { it.id }
+
             posts.asSequence()
-                .filter {
-                    it.parentPostId == null &&
-                        it.visibility.equals("PUBLIC", ignoreCase = true)
+                .filter { post ->
+                    post.parentPostId == null &&
+                        !post.postType.equals("COMMENT", ignoreCase = true) &&
+                        !post.postType.equals("REPLY", ignoreCase = true) &&
+                        !post.isRepostEntry() &&
+                        post.hasRenderableContent() &&
+                        post.visibility.equals("PUBLIC", ignoreCase = true)
                 }
                 .sortedByDescending { it.createdAt }
-                .map {
+                .map { post ->
                     FeedPost(
-                        post = it,
-                        author = accountsById[it.authorAccountId],
-                        authorCharacter = it.authorCharacterId?.let(charactersById::get)
+                        post = post,
+                        author = accountsById[post.authorAccountId],
+                        authorCharacter = post.authorCharacterId
+                            ?.let(charactersById::get)
                     )
                 }
                 .toList()
         }
 
+    /**
+     * Returns account posts that are suitable for their respective
+     * profile tabs. Empty repost records are retained because repost
+     * entries intentionally have no body of their own.
+     */
     fun postsForAccount(accountId: String): Flow<List<PostEntity>> =
-        postDao.getForAccount(accountId)
+        postDao.getForAccount(accountId).map { posts ->
+            posts.filter { post ->
+                post.isRepostEntry() || post.hasRenderableContent()
+            }
+        }
 
     fun repostsForAccount(accountId: String): Flow<List<PostEntity>> =
-        postDao.getForAccount(accountId).map { posts ->
-            posts.filter {
-                it.postType.equals("REPOST", ignoreCase = true) &&
-                    it.quotedPostId != null
+        postsForAccount(accountId).map { posts ->
+            posts.filter { post ->
+                post.isRepostEntry() &&
+                    !post.quotedPostId.isNullOrBlank() &&
+                    !post.isDeleted
             }
         }
 
     fun repliesForAccount(accountId: String): Flow<List<PostEntity>> =
-        postDao.getForAccount(accountId).map { posts ->
-            posts.filter {
-                it.parentPostId != null &&
-                    !it.isDeleted &&
-                    !it.postType.equals("REPOST", ignoreCase = true)
+        postsForAccount(accountId).map { posts ->
+            posts.filter { post ->
+                post.isReplyEntry() &&
+                    !post.isDeleted &&
+                    post.hasRenderableContent()
             }
         }
 
@@ -76,8 +114,17 @@ class PostRepository(
         interactionDao.getLikedPostsForAccount(accountId)
 
     fun mediaUriForPost(mediaReferenceId: String?): Flow<String?> {
-        if (mediaReferenceId.isNullOrBlank()) return flowOf(null)
-        return flow { emit(mediaReferenceDao.getById(mediaReferenceId)?.localUri) }
+        if (mediaReferenceId.isNullOrBlank()) {
+            return flowOf(null)
+        }
+
+        return flow {
+            emit(
+                mediaReferenceDao
+                    .getById(mediaReferenceId)
+                    ?.localUri
+            )
+        }
     }
 
     suspend fun createTextPost(
@@ -86,15 +133,21 @@ class PostRepository(
         content: String
     ) {
         val cleanedContent = content.trim()
-        require(cleanedContent.isNotEmpty()) { "A post cannot be empty." }
+
+        require(cleanedContent.isNotEmpty()) {
+            "A post cannot be empty."
+        }
+
         require(accountDao.getById(accountId) != null) {
             "The selected account no longer exists."
         }
+
         if (characterId != null) {
             require(characterDao.getById(characterId) != null) {
                 "The selected character no longer exists."
             }
         }
+
         postDao.insert(
             PostEntity(
                 authorAccountId = accountId,
@@ -113,18 +166,30 @@ class PostRepository(
         content: String
     ) {
         val cleanedContent = content.trim()
-        require(cleanedContent.isNotEmpty()) { "A post cannot be empty." }
+
+        require(cleanedContent.isNotEmpty()) {
+            "A post cannot be empty."
+        }
+
         val existingPost = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
+
         require(existingPost.authorAccountId == accountId) {
             "You can only edit posts owned by the selected account."
         }
-        require(!existingPost.isDeleted) { "An archived post cannot be edited." }
+
+        require(!existingPost.isDeleted) {
+            "An archived post cannot be edited."
+        }
+
         if (characterId != null) {
             require(characterDao.getById(characterId) != null) {
                 "The selected character no longer exists."
             }
         }
+
         postDao.update(
             existingPost.copy(
                 authorCharacterId = characterId,
@@ -134,27 +199,85 @@ class PostRepository(
         )
     }
 
-    suspend fun archivePost(postId: String, accountId: String) {
+    suspend fun archivePost(
+        postId: String,
+        accountId: String
+    ) {
         val existingPost = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
+
         require(existingPost.authorAccountId == accountId) {
             "You can only delete posts owned by the selected account."
         }
-        require(!existingPost.isDeleted) { "This post is already archived." }
-        postDao.archive(postId)
+
+        require(!existingPost.isDeleted) {
+            "This post is already archived."
+        }
+
+        val archived = interactionDao.archivePostAndUpdateCounts(postId)
+
+        require(archived) {
+            "This post could not be archived because it is no longer available."
+        }
     }
 
-    fun isLiked(postId: String, accountId: String): Flow<Boolean> =
+    /**
+     * Restores an archived post through the same transactional
+     * count-reconciliation path used by the DAO.
+     */
+    suspend fun restorePost(
+        postId: String,
+        accountId: String
+    ) {
+        val existingPost = postDao.getById(postId)
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
+
+        require(existingPost.authorAccountId == accountId) {
+            "You can only restore posts owned by the selected account."
+        }
+
+        require(existingPost.isDeleted) {
+            "This post is not archived."
+        }
+
+        val restored = interactionDao.restorePostAndUpdateCounts(postId)
+
+        require(restored) {
+            "This post could not be restored."
+        }
+    }
+
+    fun isLiked(
+        postId: String,
+        accountId: String
+    ): Flow<Boolean> =
         interactionDao.isLiked(postId, accountId)
 
-    suspend fun toggleLike(postId: String, accountId: String) {
+    suspend fun toggleLike(
+        postId: String,
+        accountId: String
+    ) {
         require(accountDao.getById(accountId) != null) {
             "The selected account no longer exists."
         }
+
         val post = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
-        require(!post.isDeleted) { "This post is no longer available." }
-        interactionDao.toggleLike(postId = postId, accountId = accountId)
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
+
+        require(!post.isDeleted) {
+            "This post is no longer available."
+        }
+
+        interactionDao.toggleLike(
+            postId = postId,
+            accountId = accountId
+        )
     }
 
     suspend fun repost(
@@ -165,17 +288,30 @@ class PostRepository(
         require(accountDao.getById(accountId) != null) {
             "The selected account no longer exists."
         }
+
         if (characterId != null) {
             require(characterDao.getById(characterId) != null) {
                 "The selected character no longer exists."
             }
         }
+
         val originalPost = postDao.getById(postId)
-            ?: throw IllegalArgumentException("This post no longer exists.")
-        require(!originalPost.isDeleted) { "This post is no longer available." }
-        require(!originalPost.postType.equals("REPOST", ignoreCase = true)) {
+            ?: throw IllegalArgumentException(
+                "This post no longer exists."
+            )
+
+        require(!originalPost.isDeleted) {
+            "This post is no longer available."
+        }
+
+        require(!originalPost.isRepostEntry()) {
             "A repost entry cannot be reposted again."
         }
+
+        require(originalPost.hasRenderableContent()) {
+            "This post has no text or available media to repost."
+        }
+
         val repostEntry = PostEntity(
             authorAccountId = accountId,
             authorCharacterId = characterId,
@@ -184,13 +320,16 @@ class PostRepository(
             quotedPostId = originalPost.id,
             visibility = originalPost.visibility
         )
+
         return interactionDao.insertRepostAndUpdateCount(
             repost = repostEntry,
             originalPostId = originalPost.id
         )
     }
 
-    fun commentsForPost(parentPostId: String): Flow<List<FeedComment>> =
+    fun commentsForPost(
+        parentPostId: String
+    ): Flow<List<FeedComment>> =
         combine(
             interactionDao.getChildPosts(parentPostId),
             accountDao.getAll(),
@@ -198,13 +337,23 @@ class PostRepository(
         ) { posts, accounts, characters ->
             val accountsById = accounts.associateBy { it.id }
             val charactersById = characters.associateBy { it.id }
-            posts.map { post ->
-                FeedComment(
-                    post = post,
-                    author = accountsById[post.authorAccountId],
-                    authorCharacter = post.authorCharacterId?.let(charactersById::get)
-                )
-            }
+
+            posts.asSequence()
+                .filter { post ->
+                    post.parentPostId == parentPostId &&
+                        !post.isDeleted &&
+                        !post.isRepostEntry() &&
+                        post.hasRenderableContent()
+                }
+                .map { post ->
+                    FeedComment(
+                        post = post,
+                        author = accountsById[post.authorAccountId],
+                        authorCharacter = post.authorCharacterId
+                            ?.let(charactersById::get)
+                    )
+                }
+                .toList()
         }
 
     suspend fun createComment(
@@ -215,33 +364,62 @@ class PostRepository(
         mediaReferenceId: String? = null
     ) {
         val cleanedContent = content.trim()
-        require(cleanedContent.isNotEmpty() || !mediaReferenceId.isNullOrBlank()) {
+
+        require(
+            cleanedContent.isNotEmpty() ||
+                !mediaReferenceId.isNullOrBlank()
+        ) {
             "A reply needs text or an image/GIF attachment."
         }
+
         require(accountDao.getById(accountId) != null) {
             "The selected account no longer exists."
         }
+
         if (characterId != null) {
             require(characterDao.getById(characterId) != null) {
                 "The selected character no longer exists."
             }
         }
+
         val parentPost = postDao.getById(parentPostId)
-            ?: throw IllegalArgumentException("The post or comment no longer exists.")
+            ?: throw IllegalArgumentException(
+                "The post or comment no longer exists."
+            )
+
         require(!parentPost.isDeleted) {
             "You cannot reply to an archived post or comment."
         }
+
+        require(!parentPost.isRepostEntry()) {
+            "You cannot reply directly to a repost entry."
+        }
+
+        require(parentPost.hasRenderableContent()) {
+            "You cannot reply to an empty or unavailable post."
+        }
+
         if (!mediaReferenceId.isNullOrBlank()) {
             val media = mediaReferenceDao.getById(mediaReferenceId)
-                ?: throw IllegalArgumentException("The selected attachment could not be found.")
+                ?: throw IllegalArgumentException(
+                    "The selected attachment could not be found."
+                )
+
             require(media.ownerAccountId == accountId) {
                 "The selected attachment does not belong to this account."
             }
+
             require(media.mediaType.equals("IMAGE", ignoreCase = true)) {
                 "Replies can only include image or GIF attachments."
             }
         }
-        val newPostType = if (parentPost.parentPostId == null) "COMMENT" else "REPLY"
+
+        val newPostType = if (parentPost.parentPostId == null) {
+            "COMMENT"
+        } else {
+            "REPLY"
+        }
+
         val comment = PostEntity(
             authorAccountId = accountId,
             authorCharacterId = characterId,
@@ -251,6 +429,7 @@ class PostRepository(
             mediaReferenceId = mediaReferenceId,
             visibility = parentPost.visibility
         )
+
         interactionDao.insertCommentAndUpdateCount(comment)
     }
-} 
+}
