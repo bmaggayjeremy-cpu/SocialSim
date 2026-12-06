@@ -1,4 +1,4 @@
-// Part 1 of 2
+// Part 1 of 3
 // File: app/src/main/java/com/socialsim/app/MainActivity.kt
 
 package com.socialsim.app
@@ -533,9 +533,11 @@ private fun SocialSimApp(
             postDao = database.postDao(),
             accountDao = database.accountDao(),
             characterDao = database.characterDao(),
-            interactionDao = database.postInteractionDao()
+            postInteractionDao = database.postInteractionDao()
         )
     }
+    // Part 2 of 3
+// File: app/src/main/java/com/socialsim/app/MainActivity.kt
 
         val relationshipRepository = remember(database) {
         RelationshipRepository(
@@ -653,9 +655,6 @@ private fun SocialSimApp(
             selectedPostId = null
         }
     }
-
-    // Part 2 of 2
-// File: app/src/main/java/com/socialsim/app/MainActivity.kt
 
     val profileNavigationStack = remember {
         mutableStateListOf<Pair<String, String>>()
@@ -958,6 +957,9 @@ private fun SocialSimApp(
                                 navigateToTab(tab)
                             },
                             icon = {
+                                // Part 3 of 3
+// File: app/src/main/java/com/socialsim/app/MainActivity.kt
+
                                 Box {
                                     Icon(
                                         imageVector = tab.icon,
