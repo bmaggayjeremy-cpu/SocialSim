@@ -142,9 +142,25 @@ fun ExploreScreen(
         return
     }
 
+    // Match HomeScreen feed hygiene: Explore only renders genuine root posts.
+    // Replies stay inside their parent thread (Explore has no inline reply thread),
+    // and empty records without attached media never become standalone cards.
+    val exploreRootPosts = remember(feedPosts) {
+        feedPosts.filter { feedPost ->
+            val post = feedPost.post
+            post.parentPostId == null &&
+                !post.postType.equals("COMMENT", ignoreCase = true) &&
+                !post.postType.equals("REPLY", ignoreCase = true) &&
+                (
+                    post.content.isNotBlank() ||
+                        !post.mediaReferenceId.isNullOrBlank()
+                )
+        }
+    }
+
     val searchNeedle = searchQuery.trim().removePrefix("#").lowercase()
-    val trendingTopics = remember(feedPosts) {
-        feedPosts.flatMap { feedPost ->
+    val trendingTopics = remember(exploreRootPosts) {
+        exploreRootPosts.flatMap { feedPost ->
             ExploreHashtagPattern.findAll(feedPost.post.content).map {
                 it.value.removePrefix("#").lowercase()
             }.toList()
@@ -165,7 +181,7 @@ fun ExploreScreen(
     } else {
         matchingAccounts.take(15)
     }
-    val matchingPosts = feedPosts.filter { feedPost ->
+    val matchingPosts = exploreRootPosts.filter { feedPost ->
         searchNeedle.isBlank() ||
             feedPost.post.content.contains(searchNeedle, ignoreCase = true) ||
             feedPost.author?.username?.contains(searchNeedle, ignoreCase = true) == true ||
