@@ -29,14 +29,17 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PullToRefreshBox
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -69,6 +72,7 @@ import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.UnreadCountRepository
 import com.socialsim.app.ui.components.UnreadCountBadge
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
@@ -78,13 +82,19 @@ private val HomeMutedColor = Color(0xFF71767B)
 private val HomeLikedColor = Color(0xFFF91880)
 private val HomeRepostedColor = Color(0xFF00BA7C)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     postRepository: PostRepository,
     activeIdentityStore: ActiveIdentityStore,
     onOpenProfile: (String) -> Unit
 ) {
-    val feedPosts by postRepository.publicTimeline
+    var refreshGeneration by remember { mutableStateOf(0) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    val timelineFlow = remember(postRepository, refreshGeneration) {
+        postRepository.publicTimeline
+    }
+    val feedPosts by timelineFlow
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val activeAccountIdValue by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
@@ -149,7 +159,22 @@ fun HomeScreen(
     var selectedPostId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFeedTab by rememberSaveable { mutableStateOf(0) }
     val homeListState = rememberLazyListState()
+    val refreshScope = rememberCoroutineScope()
     val postViewStore = remember(context) { PostViewStore(context.applicationContext) }
+
+    val refreshTimeline: () -> Unit = {
+        if (!isRefreshing) {
+            isRefreshing = true
+            refreshGeneration += 1
+            refreshScope.launch {
+                if (homeListState.layoutInfo.totalItemsCount > 0) {
+                    homeListState.animateScrollToItem(0)
+                }
+                delay(350)
+                isRefreshing = false
+            }
+        }
+    }
 
     BackHandler(enabled = selectedPostId != null) {
         selectedPostId = null
@@ -193,15 +218,20 @@ fun HomeScreen(
         }
     }
 
-    LazyColumn(
-        state = homeListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = refreshTimeline,
+        modifier = Modifier.fillMaxSize()
     ) {
+        LazyColumn(
+            state = homeListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
         item {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -213,6 +243,15 @@ fun HomeScreen(
                         Spacer(Modifier.height(5.dp))
                         Text("Your SocialSim world", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box {
+                        IconButton(onClick = refreshTimeline) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Refresh timeline",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Box {
                         IconButton(onClick = {
@@ -246,11 +285,19 @@ fun HomeScreen(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentColor = MaterialTheme.colorScheme.primary
             ) {
-                Tab(selected = selectedFeedTab == 0, onClick = { selectedFeedTab = 0 }) {
-                    Text("For you")
+                Tab(
+                    selected = selectedFeedTab == 0,
+                    onClick = { selectedFeedTab = 0 },
+                    modifier = Modifier.height(56.dp)
+                ) {
+                    Text("For you", modifier = Modifier.padding(vertical = 10.dp))
                 }
-                Tab(selected = selectedFeedTab == 1, onClick = { selectedFeedTab = 1 }) {
-                    Text("Following")
+                Tab(
+                    selected = selectedFeedTab == 1,
+                    onClick = { selectedFeedTab = 1 },
+                    modifier = Modifier.height(56.dp)
+                ) {
+                    Text("Following", modifier = Modifier.padding(vertical = 10.dp))
                 }
             }
         }
@@ -281,6 +328,7 @@ fun HomeScreen(
                     onOpenPost = { selectedPostId = it }
                 )
             }
+        }
         }
     }
 }
@@ -337,8 +385,8 @@ private fun FeedPostCard(
     Column(
         modifier = Modifier.fillMaxWidth()
             .clickable { onOpenPost(post.id) }
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
@@ -386,14 +434,6 @@ private fun FeedPostCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (post.postType.equals("IMAGE", true)) {
-            Text("Photo", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (post.postType.equals("VIDEO", true)) {
-            Text("Video", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
