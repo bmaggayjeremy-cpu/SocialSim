@@ -207,6 +207,15 @@ object LiveAutonomyRuntime {
         private val dmChannels =
             mutableMapOf<String, Channel<DmTrigger>>()
 
+        /*
+         * Tracks characters with a DM trigger queued or currently being
+         * processed. Access is synchronized on dmChannels so a trigger
+         * cannot be lost between the actor draining its channel and
+         * clearing this pending marker.
+         */
+        private val pendingDmCharacters =
+            mutableSetOf<String>()
+
         private var loopJob: Job? = null
 
         fun start() {
@@ -425,26 +434,40 @@ object LiveAutonomyRuntime {
             characterId: String,
             trigger: DmTrigger
         ) {
-            val channel = synchronized(dmChannels) {
-                dmChannels[characterId]
-                    ?: Channel<DmTrigger>(Channel.CONFLATED).also { created ->
+            val (channel, result) = synchronized(dmChannels) {
+                val channel =
+                    dmChannels[characterId]
+                        ?: Channel<DmTrigger>(Channel.CONFLATED).also { created ->
 
-                        dmChannels[characterId] = created
+                            dmChannels[characterId] = created
 
-                        scope.launch {
-                            for (pending in created) {
-                                processDmTrigger(
-                                    characterId = characterId,
-                                    trigger = pending
-                                )
+                            scope.launch {
+                                for (pending in created) {
+                                    processDmTrigger(
+                                        characterId = characterId,
+                                        trigger = pending
+                                    )
+
+                                    synchronized(dmChannels) {
+                                        if (created.isEmpty) {
+                                            pendingDmCharacters.remove(characterId)
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
+
+                pendingDmCharacters.add(characterId)
+                channel to channel.trySend(trigger)
             }
 
-            val result = channel.trySend(trigger)
-
             if (result.isFailure) {
+                synchronized(dmChannels) {
+                    if (channel.isEmpty) {
+                        pendingDmCharacters.remove(characterId)
+                    }
+                }
+
                 scope.launch {
                     typingStore.setTyping(
                         conversationId = trigger.conversationId,
@@ -453,6 +476,15 @@ object LiveAutonomyRuntime {
                     )
                 }
             }
+        }
+
+        private fun hasPendingDmWork(): Boolean {
+            val queuedOrProcessing = synchronized(dmChannels) {
+                pendingDmCharacters.isNotEmpty()
+            }
+
+            return queuedOrProcessing ||
+                modelSwapper.hasPendingDirectMessageRequests()
         }
 
         private suspend fun processDmTrigger(
@@ -610,9 +642,9 @@ object LiveAutonomyRuntime {
                     val settings = settingsStore.settings.first()
                     if (!settings.isEnabled) return@withLock
 
-                    // Human DM generations take precedence over new
-                    // foreground autonomy work.
-                    if (modelSwapper.hasPendingDirectMessageRequests()) {
+                    // Yield before starting new autonomy work when a human DM
+                    // is queued, being processed, or waiting for the native model.
+                    if (hasPendingDmWork()) {
                         return@withLock
                     }
 
@@ -661,7 +693,7 @@ object LiveAutonomyRuntime {
                     }
 
                     // Recheck immediately before entering model generation.
-                    if (modelSwapper.hasPendingDirectMessageRequests()) {
+                    if (hasPendingDmWork()) {
                         return@withLock
                     }
 
@@ -690,10 +722,10 @@ object LiveAutonomyRuntime {
                     }
 
                     /*
-                     * A DM may have arrived while native autonomy
+                     * A human DM may have arrived while native autonomy
                      * generation was finishing. Yield before more work.
                      */
-                    if (modelSwapper.hasPendingDirectMessageRequests()) {
+                    if (hasPendingDmWork()) {
                         return@withLock
                     }
 
@@ -704,7 +736,7 @@ object LiveAutonomyRuntime {
                     replyPendingMessages(character.id)
 
                     if (
-                        !modelSwapper.hasPendingDirectMessageRequests() &&
+                        !hasPendingDmWork() &&
                         settingsStore.settings.first().isEnabled &&
                         Random.nextInt(100) < 20
                     ) {
@@ -755,7 +787,7 @@ object LiveAutonomyRuntime {
         private suspend fun replyPendingMessages(
             characterId: String
         ) {
-            if (modelSwapper.hasPendingDirectMessageRequests()) {
+            if (hasPendingDmWork()) {
                 return
             }
 
@@ -893,4 +925,4 @@ object LiveAutonomyRuntime {
             }
         }
     }
-}
+} 
