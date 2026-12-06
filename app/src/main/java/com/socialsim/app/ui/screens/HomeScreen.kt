@@ -20,6 +20,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,13 +39,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PullToRefreshBox
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -48,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,6 +79,7 @@ import com.socialsim.app.data.repository.UnreadCountRepository
 import com.socialsim.app.ui.components.UnreadCountBadge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -82,7 +88,6 @@ private val HomeMutedColor = Color(0xFF71767B)
 private val HomeLikedColor = Color(0xFFF91880)
 private val HomeRepostedColor = Color(0xFF00BA7C)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     postRepository: PostRepository,
@@ -91,8 +96,10 @@ fun HomeScreen(
 ) {
     var refreshGeneration by remember { mutableStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
+    // A new mapped Flow instance forces Room's observable timeline to be
+    // collected again whenever the user refreshes.
     val timelineFlow = remember(postRepository, refreshGeneration) {
-        postRepository.publicTimeline
+        postRepository.publicTimeline.map { posts -> posts }
     }
     val feedPosts by timelineFlow
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -175,6 +182,49 @@ fun HomeScreen(
             }
         }
     }
+    val pullDistance = remember { mutableFloatStateOf(0f) }
+    val refreshThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+        72.dp.toPx()
+    }
+    val refreshConnection = remember(
+        homeListState,
+        refreshThresholdPx,
+        isRefreshing,
+        refreshTimeline
+    ) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val listIsAtTop =
+                    homeListState.firstVisibleItemIndex == 0 &&
+                        homeListState.firstVisibleItemScrollOffset == 0
+
+                if (available.y > 0f && listIsAtTop && !isRefreshing) {
+                    pullDistance.floatValue += available.y
+                    return Offset(0f, available.y)
+                }
+
+                if (available.y < 0f) {
+                    pullDistance.floatValue = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity
+            ): Velocity {
+                val shouldRefresh =
+                    pullDistance.floatValue >= refreshThresholdPx && !isRefreshing
+                pullDistance.floatValue = 0f
+                if (shouldRefresh) refreshTimeline()
+                return Velocity.Zero
+            }
+        }
+    }
 
     BackHandler(enabled = selectedPostId != null) {
         selectedPostId = null
@@ -218,10 +268,10 @@ fun HomeScreen(
         }
     }
 
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = refreshTimeline,
-        modifier = Modifier.fillMaxSize()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(refreshConnection)
     ) {
         LazyColumn(
             state = homeListState,
@@ -231,7 +281,7 @@ fun HomeScreen(
         ) {
         item {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -240,7 +290,7 @@ fun HomeScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Home", style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground)
-                        Spacer(Modifier.height(5.dp))
+                        Spacer(Modifier.height(3.dp))
                         Text("Your SocialSim world", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -303,7 +353,7 @@ fun HomeScreen(
         }
         if (visibleFeedPosts.isEmpty()) {
             item {
-                Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp)) {
                     EmptySectionCard(
                         title = if (selectedFeedTab == 0) "Your timeline is empty"
                             else "No posts from followed accounts yet",
@@ -329,6 +379,19 @@ fun HomeScreen(
                 )
             }
         }
+        }
+        if (isRefreshing || pullDistance.floatValue > 0f) {
+            Text(
+                text = if (isRefreshing) "Refreshing…" else "Release to refresh",
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium
+            )
         }
     }
 }
@@ -385,8 +448,8 @@ private fun FeedPostCard(
     Column(
         modifier = Modifier.fillMaxWidth()
             .clickable { onOpenPost(post.id) }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
