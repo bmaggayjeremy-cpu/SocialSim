@@ -1,3 +1,5 @@
+// Part 1 of 2
+// File: app/src/main/java/com/socialsim/app/MainActivity.kt
 
 package com.socialsim.app
 
@@ -78,6 +80,7 @@ import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.PostMediaRepository
+import com.socialsim.app.data.repository.ProfileAppearanceRepository
 import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
@@ -202,6 +205,16 @@ private fun SocialSimApp(
 
     val onboardingRepository = remember(database) {
         AccountOnboardingRepository(database)
+    }
+
+    val profileAppearanceRepository = remember(
+        database,
+        appContext
+    ) {
+        ProfileAppearanceRepository(
+            context = appContext,
+            database = database
+        )
     }
 
     val allAccounts by database.accountDao()
@@ -353,6 +366,28 @@ private fun SocialSimApp(
             }
         )
         return
+    }
+
+    /*
+     * Resolve the active account's existing local profile image.
+     *
+     * The repository follows the account's profileMediaId to its
+     * MediaReference and returns the existing local file path.
+     * This works for human accounts and linked Major Character accounts.
+     */
+    var activeAccountImagePath by remember(activeAccount.id) {
+        mutableStateOf<String?>(null)
+    }
+
+    LaunchedEffect(
+        profileAppearanceRepository,
+        activeAccount.id,
+        activeAccount.profileMediaId
+    ) {
+        activeAccountImagePath =
+            profileAppearanceRepository.getAccountProfileImagePath(
+                activeAccount.id
+            )
     }
 
     /*
@@ -617,6 +652,8 @@ private fun SocialSimApp(
             selectedPostId = null
         }
     }
+    // Part 2 of 2
+// File: app/src/main/java/com/socialsim/app/MainActivity.kt
 
     val profileNavigationStack = remember {
         mutableStateListOf<Pair<String, String>>()
@@ -745,7 +782,7 @@ private fun SocialSimApp(
         humanAccounts = humanAccounts,
         majorCharacterAccounts = majorCharacterAccounts,
         activeAccountId = activeAccount.id,
-        activeAccountImagePath = null,
+        activeAccountImagePath = activeAccountImagePath,
 
         onAccountSelected = { account ->
             coroutineScope.launch {
@@ -822,8 +859,16 @@ private fun SocialSimApp(
                         .padding(
                             start = 8.dp,
                             end = 16.dp,
-                            top = 4.dp,
-                            bottom = 4.dp
+                            top = if (selectedTab == SocialTab.MESSAGES) {
+                                0.dp
+                            } else {
+                                4.dp
+                            },
+                            bottom = if (selectedTab == SocialTab.MESSAGES) {
+                                0.dp
+                            } else {
+                                4.dp
+                            }
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -836,6 +881,7 @@ private fun SocialSimApp(
                     ) {
                         ProfilePicturePreview(
                             displayName = activeAccount.displayName,
+                            imagePath = activeAccountImagePath,
                             size = 38.dp
                         )
                     }
@@ -1218,4 +1264,3 @@ private fun ManageAdminShortcuts(
         }
     }
 }
-   
