@@ -553,6 +553,10 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showMessageInvitation by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var showBackupRestore by rememberSaveable {
         mutableStateOf(false)
     }
@@ -682,6 +686,9 @@ private fun SocialSimApp(
         selectedPostId = null
         postDetailNavigationStack.clear()
         selectedTab = tab
+        if (tab != SocialTab.MESSAGES) {
+            showMessageInvitation = false
+        }
         showRoleplayScene = false
         showBackupRestore = false
         showStorageManagement = false
@@ -863,8 +870,24 @@ private fun SocialSimApp(
                         !showRoleplayScene &&
                         !showAccountProfile
                     ) {
+                        IconButton(
+                            onClick = {
+                                showMessageInvitation = !showMessageInvitation
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mail,
+                                contentDescription = if (showMessageInvitation) {
+                                    "Close event invitation"
+                                } else {
+                                    "Open event invitation"
+                                },
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         OutlinedButton(
                             onClick = {
+                                showMessageInvitation = false
                                 showRoleplayScene = true
                             }
                         ) {
@@ -1072,6 +1095,10 @@ private fun SocialSimApp(
                                 },
                                 onOpenProfile = { accountId ->
                                     openAccountProfile(accountId)
+                                },
+                                showInvitationForm = showMessageInvitation,
+                                onInvitationFormChange = { visible ->
+                                    showMessageInvitation = visible
                                 }
                             )
 
