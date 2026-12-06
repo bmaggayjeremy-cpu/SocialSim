@@ -705,8 +705,8 @@ object LiveAutonomyRuntime {
                                     // Ignore notification failures.
                                 }
                             }
-                        } catch (_: CancellationException) {
-                            throw
+                        } catch (exception: CancellationException) {
+                            throw exception
                         } catch (_: Exception) {
                             // A repost failure does not invalidate other actions.
                         }
