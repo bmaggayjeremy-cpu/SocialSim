@@ -610,6 +610,12 @@ object LiveAutonomyRuntime {
                     val settings = settingsStore.settings.first()
                     if (!settings.isEnabled) return@withLock
 
+                    // Human DM generations take precedence over new
+                    // foreground autonomy work.
+                    if (modelSwapper.hasPendingDirectMessageRequests()) {
+                        return@withLock
+                    }
+
                     val assignments =
                         assignmentStore.assignments.first()
 
@@ -654,6 +660,11 @@ object LiveAutonomyRuntime {
                         return@withLock
                     }
 
+                    // Recheck immediately before entering model generation.
+                    if (modelSwapper.hasPendingDirectMessageRequests()) {
+                        return@withLock
+                    }
+
                     val actionResult =
                         actionEngine.performOneAction(character.id)
                             .getOrNull()
@@ -679,12 +690,21 @@ object LiveAutonomyRuntime {
                     }
 
                     /*
+                     * A DM may have arrived while native autonomy
+                     * generation was finishing. Yield before more work.
+                     */
+                    if (modelSwapper.hasPendingDirectMessageRequests()) {
+                        return@withLock
+                    }
+
+                    /*
                      * Process pending incoming DMs before setting the
                      * temporary Away period for the completed activity.
                      */
                     replyPendingMessages(character.id)
 
                     if (
+                        !modelSwapper.hasPendingDirectMessageRequests() &&
                         settingsStore.settings.first().isEnabled &&
                         Random.nextInt(100) < 20
                     ) {
@@ -735,6 +755,10 @@ object LiveAutonomyRuntime {
         private suspend fun replyPendingMessages(
             characterId: String
         ) {
+            if (modelSwapper.hasPendingDirectMessageRequests()) {
+                return
+            }
+
             val snapshot =
                 presenceStore.observeSnapshot(characterId).first()
 
@@ -869,4 +893,4 @@ object LiveAutonomyRuntime {
             }
         }
     }
-} 
+}
