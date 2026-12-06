@@ -1,3 +1,4 @@
+
 package com.socialsim.app
 
 import android.Manifest
@@ -25,7 +26,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -548,6 +550,10 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
+    var showFullResetUnavailable by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     var editingCharacterId by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -873,6 +879,33 @@ private fun SocialSimApp(
                     .padding(innerPadding)
                     .consumeWindowInsets(innerPadding)
             ) {
+                if (showFullResetUnavailable) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            showFullResetUnavailable = false
+                        },
+                        title = {
+                            Text("Full Reset Not Available Yet")
+                        },
+                        text = {
+                            Text(
+                                "The current project does not contain a separate full-reset workflow. " +
+                                    "Your character snapshot reset remains available from each character's admin detail. " +
+                                    "No data has been changed."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showFullResetUnavailable = false
+                                }
+                            ) {
+                                Text("Okay")
+                            }
+                        }
+                    )
+                }
+
                 when {
                     showAccountProfile &&
                         !profileAccountId.isNullOrBlank() -> {
@@ -1005,18 +1038,12 @@ private fun SocialSimApp(
                                         Column(
                                             modifier = Modifier.fillMaxSize()
                                         ) {
-                                            ManageQuickActionGrid(
+                                            ManageAdminShortcuts(
                                                 onOpenAIModeration = {
                                                     showAIModeration = true
                                                 },
                                                 onOpenRelationships = {
                                                     showRelationshipManagement = true
-                                                },
-                                                onOpenBackupRestore = {
-                                                    showBackupRestore = true
-                                                },
-                                                onOpenStorageManagement = {
-                                                    showStorageManagement = true
                                                 }
                                             )
 
@@ -1029,6 +1056,15 @@ private fun SocialSimApp(
                                                             characterId
 
                                                         showCharacterCreator = true
+                                                    },
+                                                    onOpenBackupRestore = {
+                                                        showBackupRestore = true
+                                                    },
+                                                    onOpenStorageManagement = {
+                                                        showStorageManagement = true
+                                                    },
+                                                    onOpenFullReset = {
+                                                        showFullResetUnavailable = true
                                                     }
                                                 )
                                             }
@@ -1045,112 +1081,42 @@ private fun SocialSimApp(
 }
 
 @Composable
-private fun ManageQuickActionGrid(
+private fun ManageAdminShortcuts(
     onOpenAIModeration: () -> Unit,
-    onOpenRelationships: () -> Unit,
-    onOpenBackupRestore: () -> Unit,
-    onOpenStorageManagement: () -> Unit
+    onOpenRelationships: () -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                start = 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = 8.dp
+                horizontal = 16.dp,
+                vertical = 6.dp
             ),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "MANAGE SHORTCUTS",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ManageActionCard(
-                title = "AI Moderation",
-                description = "Review AI moderation activity",
-                onClick = onOpenAIModeration,
-                modifier = Modifier.weight(1f)
-            )
-
-            ManageActionCard(
-                title = "Relationships",
-                description = "View and manage character bonds",
-                onClick = onOpenRelationships,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ManageActionCard(
-                title = "Backup & Restore",
-                description = "Protect or restore your world",
-                onClick = onOpenBackupRestore,
-                modifier = Modifier.weight(1f)
-            )
-
-            ManageActionCard(
-                title = "Storage Management",
-                description = "Review app storage usage",
-                onClick = onOpenStorageManagement,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ManageActionCard(
-    title: String,
-    description: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+        OutlinedButton(
+            onClick = onOpenAIModeration,
+            modifier = Modifier.weight(1f)
         ) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
+                text = "AI Moderation",
+                fontSize = 12.sp,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
+        }
 
+        OutlinedButton(
+            onClick = onOpenRelationships,
+            modifier = Modifier.weight(1f)
+        ) {
             Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                text = "Relationships",
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false
             )
-
-            OutlinedButton(
-                onClick = onClick,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Open",
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
         }
     }
 }
