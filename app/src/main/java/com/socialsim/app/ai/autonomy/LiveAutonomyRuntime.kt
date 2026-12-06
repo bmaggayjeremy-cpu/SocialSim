@@ -1,0 +1,872 @@
+package com.socialsim.app.ai.autonomy
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.os.Bundle
+import com.socialsim.app.ai.model.ModelAssignmentStore
+import com.socialsim.app.ai.model.ModelRole
+import com.socialsim.app.ai.runtime.LlamaModelSwapper
+import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.entity.CharacterEntity
+import com.socialsim.app.data.model.CharacterPresence
+import com.socialsim.app.data.repository.AutonomySettingsStore
+import com.socialsim.app.data.repository.CharacterPresenceStore
+import com.socialsim.app.data.repository.DirectMessageTypingStore
+import com.socialsim.app.notifications.SocialNotificationManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.random.Random
+
+/**
+ * Owns the foreground-only autonomous social world.
+ *
+ * The existing WorkManager scheduler remains responsible for
+ * background/offline autonomy. This runtime adds a faster loop
+ * while at least one SocialSim Activity is resumed.
+ *
+ * All model work goes through LlamaModelSwapper. Its process-wide
+ * native model lock serializes access to the local llama.cpp runtime.
+ */
+object LiveAutonomyRuntime {
+
+    private var applicationContext: Context? = null
+    private var activeSession: RuntimeSession? = null
+    private var resumedActivityCount = 0
+    private var registered = false
+
+    private val activityCallbacks =
+        object : Application.ActivityLifecycleCallbacks {
+
+            override fun onActivityResumed(activity: Activity) {
+                synchronized(this@LiveAutonomyRuntime) {
+                    resumedActivityCount++
+
+                    if (resumedActivityCount == 1) {
+                        startForegroundSession()
+                    }
+                }
+            }
+
+            override fun onActivityPaused(activity: Activity) {
+                synchronized(this@LiveAutonomyRuntime) {
+                    resumedActivityCount =
+                        (resumedActivityCount - 1).coerceAtLeast(0)
+
+                    if (resumedActivityCount == 0) {
+                        stopForegroundSession()
+                    }
+                }
+            }
+
+            override fun onActivityCreated(
+                activity: Activity,
+                savedInstanceState: Bundle?
+            ) = Unit
+
+            override fun onActivityStarted(activity: Activity) = Unit
+
+            override fun onActivityStopped(activity: Activity) = Unit
+
+            override fun onActivitySaveInstanceState(
+                activity: Activity,
+                outState: Bundle
+            ) = Unit
+
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+
+    /**
+     * Register once from SocialSimApplication.onCreate().
+     */
+    @Synchronized
+    fun register(application: Application) {
+        if (registered) return
+
+        applicationContext = application.applicationContext
+        application.registerActivityLifecycleCallbacks(activityCallbacks)
+        registered = true
+    }
+
+    private fun startForegroundSession() {
+        if (activeSession != null) return
+
+        val context = applicationContext ?: return
+        val session = RuntimeSession(context)
+
+        activeSession = session
+        session.start()
+    }
+
+    private fun stopForegroundSession() {
+        val session = activeSession ?: return
+
+        activeSession = null
+        session.stop()
+    }
+
+    /**
+     * Called by HomeScreen when the user manually refreshes.
+     * The request is ignored while an autonomy cycle is already running.
+     */
+    fun requestImmediateCycle() {
+        activeSession?.requestImmediateCycle()
+    }
+
+    /**
+     * Called after a human MAIN/ALT account successfully sends a
+     * direct text message to an AI account.
+     */
+    fun requestDmReply(
+        conversationId: String,
+        humanAccountId: String,
+        humanAccountType: String,
+        aiAccountId: String
+    ) {
+        activeSession?.requestDmReply(
+            conversationId = conversationId,
+            humanAccountId = humanAccountId,
+            humanAccountType = humanAccountType,
+            aiAccountId = aiAccountId
+        )
+    }
+
+    private data class DmTrigger(
+        val conversationId: String,
+        val aiAccountId: String
+    )
+
+    private class RuntimeSession(
+        context: Context
+    ) {
+
+        private val appContext = context.applicationContext
+
+        private val database =
+            AppDatabase.getDatabase(appContext)
+
+        private val settingsStore =
+            AutonomySettingsStore(appContext)
+
+        private val assignmentStore =
+            ModelAssignmentStore(appContext)
+
+        private val presenceStore =
+            CharacterPresenceStore(appContext)
+
+        private val typingStore =
+            DirectMessageTypingStore(appContext)
+
+        private val modelSwapper =
+            LlamaModelSwapper(
+                context = appContext,
+                assignmentStore = assignmentStore
+            )
+
+        private val actionEngine =
+            AutonomousAIActionEngine(
+                database = database,
+                modelSwapper = modelSwapper
+            )
+
+        private val dmReplyEngine =
+            DirectMessageAIReplyEngine(
+                database = database,
+                modelSwapper = modelSwapper,
+                presenceStore = presenceStore,
+                typingStore = typingStore
+            )
+
+        private val repostEngine =
+            AutonomousRepostEngine(
+                database = database,
+                modelSwapper = modelSwapper
+            )
+
+        private val scope =
+            CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        private val refreshRequests =
+            Channel<Unit>(Channel.CONFLATED)
+
+        private val cycleMutex = Mutex()
+
+        private val dmChannels =
+            mutableMapOf<String, Channel<DmTrigger>>()
+
+        private var loopJob: Job? = null
+
+        fun start() {
+            loopJob = scope.launch {
+                settingsStore.settings.collectLatest { settings ->
+
+                    // Global Autonomy is the master switch.
+                    if (!settings.isEnabled) {
+                        return@collectLatest
+                    }
+
+                    // Run the first foreground cycle immediately.
+                    var waitMillis = 0L
+
+                    while (currentCoroutineContext().isActive) {
+
+                        if (waitMillis > 0L) {
+                            withTimeoutOrNull(waitMillis) {
+                                refreshRequests.receive()
+                            }
+                        } else {
+                            refreshRequests.tryReceive()
+                        }
+
+                        // Re-read the actual setting before every cycle.
+                        if (!settingsStore.settings.first().isEnabled) {
+                            break
+                        }
+
+                        runOneCycle()
+
+                        // The next cycle starts after a natural rolling delay.
+                        waitMillis = Random.nextLong(
+                            25_000L,
+                            45_001L
+                        )
+                    }
+                }
+            }
+        }
+
+        fun stop() {
+            loopJob?.cancel()
+            loopJob = null
+
+            synchronized(dmChannels) {
+                dmChannels.values.forEach { it.close() }
+                dmChannels.clear()
+            }
+
+            scope.cancel()
+
+            // Do not block Activity lifecycle callbacks while unloading.
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    modelSwapper.shutdown()
+                } catch (_: Exception) {
+                    // Lifecycle cleanup must remain safe.
+                }
+            }
+        }
+
+        fun requestImmediateCycle() {
+            if (cycleMutex.isLocked) return
+
+            scope.launch {
+                val enabled = try {
+                    settingsStore.settings.first().isEnabled
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (enabled && !cycleMutex.isLocked) {
+                    refreshRequests.trySend(Unit)
+                }
+            }
+        }
+
+        fun requestDmReply(
+            conversationId: String,
+            humanAccountId: String,
+            humanAccountType: String,
+            aiAccountId: String
+        ) {
+            if (
+                conversationId.isBlank() ||
+                humanAccountId.isBlank() ||
+                aiAccountId.isBlank()
+            ) {
+                return
+            }
+
+            val normalizedHumanType =
+                humanAccountType.trim().uppercase()
+
+            if (
+                normalizedHumanType != "MAIN" &&
+                normalizedHumanType != "ALT"
+            ) {
+                return
+            }
+
+            scope.launch {
+                try {
+                    if (!settingsStore.settings.first().isEnabled) {
+                        return@launch
+                    }
+
+                    val human =
+                        database.accountDao().getById(humanAccountId)
+                            ?: return@launch
+
+                    if (
+                        !human.isActive ||
+                        !human.accountType.equals(
+                            normalizedHumanType,
+                            ignoreCase = true
+                        )
+                    ) {
+                        return@launch
+                    }
+
+                    val aiAccount =
+                        database.accountDao().getById(aiAccountId)
+                            ?: return@launch
+
+                    if (
+                        !aiAccount.isActive ||
+                        !aiAccount.accountType.equals(
+                            "AI",
+                            ignoreCase = true
+                        )
+                    ) {
+                        return@launch
+                    }
+
+                    val link =
+                        database.characterAccountLinkDao()
+                            .getByAccountId(aiAccountId)
+                            ?: return@launch
+
+                    val character =
+                        database.characterDao()
+                            .getById(link.characterId)
+                            ?: return@launch
+
+                    if (!character.isActive || character.isPaused) {
+                        return@launch
+                    }
+
+                    if (
+                        !settingsStore
+                            .characterAutonomyEnabled(character.id)
+                            .first()
+                    ) {
+                        return@launch
+                    }
+
+                    val role = modelRoleFor(character)
+
+                    // Do not show Typing unless the required model is assigned.
+                    if (
+                        assignmentStore.assignments.first()[role] == null
+                    ) {
+                        return@launch
+                    }
+
+                    if (
+                        presenceStore.refreshPresence(character.id) ==
+                        CharacterPresence.OFFLINE
+                    ) {
+                        return@launch
+                    }
+
+                    // Show Typing immediately while the reply is queued.
+                    typingStore.setTyping(
+                        conversationId = conversationId,
+                        accountId = aiAccountId,
+                        isTyping = true
+                    )
+
+                    enqueueDmTrigger(
+                        characterId = character.id,
+                        trigger = DmTrigger(
+                            conversationId = conversationId,
+                            aiAccountId = aiAccountId
+                        )
+                    )
+
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (_: Exception) {
+                    // A failed trigger must not crash the Messages screen.
+                    try {
+                        typingStore.setTyping(
+                            conversationId = conversationId,
+                            accountId = aiAccountId,
+                            isTyping = false
+                        )
+                    } catch (_: Exception) {
+                        // Expiring typing entries are a final safeguard.
+                    }
+                }
+            }
+        }
+
+        /**
+         * One conflated channel and one actor per character.
+         *
+         * Rapid messages do not launch multiple simultaneous reply
+         * engines for the same character. While a reply is generating,
+         * further triggers collapse into one pending wake-up. The reply
+         * engine then repeatedly checks for unanswered incoming messages.
+         */
+        private fun enqueueDmTrigger(
+            characterId: String,
+            trigger: DmTrigger
+        ) {
+            val channel = synchronized(dmChannels) {
+                dmChannels[characterId]
+                    ?: Channel<DmTrigger>(Channel.CONFLATED).also { created ->
+
+                        dmChannels[characterId] = created
+
+                        scope.launch {
+                            for (pending in created) {
+                                processDmTrigger(
+                                    characterId = characterId,
+                                    trigger = pending
+                                )
+                            }
+                        }
+                    }
+            }
+
+            val result = channel.trySend(trigger)
+
+            if (result.isFailure) {
+                scope.launch {
+                    typingStore.setTyping(
+                        conversationId = trigger.conversationId,
+                        accountId = trigger.aiAccountId,
+                        isTyping = false
+                    )
+                }
+            }
+        }
+
+        private suspend fun processDmTrigger(
+            characterId: String,
+            trigger: DmTrigger
+        ) {
+            var restoreAwayUntil: Long? = null
+
+            try {
+                if (!settingsStore.settings.first().isEnabled) {
+                    return
+                }
+
+                val character =
+                    database.characterDao().getById(characterId)
+                        ?: return
+
+                if (!character.isActive || character.isPaused) {
+                    return
+                }
+
+                if (
+                    !settingsStore
+                        .characterAutonomyEnabled(characterId)
+                        .first()
+                ) {
+                    return
+                }
+
+                val aiAccount =
+                    database.accountDao().getById(trigger.aiAccountId)
+                        ?: return
+
+                if (
+                    !aiAccount.isActive ||
+                    !aiAccount.accountType.equals("AI", true)
+                ) {
+                    return
+                }
+
+                val role = modelRoleFor(character)
+
+                if (
+                    assignmentStore.assignments.first()[role] == null
+                ) {
+                    return
+                }
+
+                val snapshot =
+                    presenceStore.observeSnapshot(characterId).first()
+
+                // Sleeping characters remain Offline and keep messages pending.
+                if (snapshot.presence == CharacterPresence.OFFLINE) {
+                    return
+                }
+
+                /*
+                 * WorkManager and other activities may temporarily mark
+                 * a character Away. Preserve that timestamp, briefly
+                 * clear it for the immediate DM reply, then restore it.
+                 */
+                if (
+                    snapshot.presence == CharacterPresence.AWAY &&
+                    snapshot.awayUntil != null
+                ) {
+                    restoreAwayUntil = snapshot.awayUntil
+                    presenceStore.clearAway()
+                }
+
+                if (
+                    presenceStore.refreshPresence(characterId) ==
+                    CharacterPresence.OFFLINE
+                ) {
+                    return
+                }
+
+                typingStore.setTyping(
+                    conversationId = trigger.conversationId,
+                    accountId = trigger.aiAccountId,
+                    isTyping = true
+                )
+
+                var replied: Boolean
+
+                do {
+                    val latestSettings =
+                        settingsStore.settings.first()
+
+                    val latestCharacter =
+                        database.characterDao().getById(characterId)
+
+                    if (
+                        !latestSettings.isEnabled ||
+                        latestCharacter == null ||
+                        !latestCharacter.isActive ||
+                        latestCharacter.isPaused ||
+                        !settingsStore
+                            .characterAutonomyEnabled(characterId)
+                            .first()
+                    ) {
+                        break
+                    }
+
+                    replied =
+                        dmReplyEngine.replyToLatestIncomingMessage(
+                            characterId
+                        )
+
+                    if (replied) {
+                        typingStore.setTyping(
+                            conversationId = trigger.conversationId,
+                            accountId = trigger.aiAccountId,
+                            isTyping = true
+                        )
+                    }
+
+                } while (replied)
+
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                // Keep the actor alive for later messages.
+            } finally {
+                try {
+                    typingStore.setTyping(
+                        conversationId = trigger.conversationId,
+                        accountId = trigger.aiAccountId,
+                        isTyping = false
+                    )
+                } catch (_: Exception) {
+                    // The typing store expires stale entries automatically.
+                }
+
+                val restoreTime = restoreAwayUntil
+
+                if (
+                    restoreTime != null &&
+                    restoreTime > System.currentTimeMillis()
+                ) {
+                    try {
+                        presenceStore.setAwayUntil(
+                            characterId = characterId,
+                            untilEpochMillis = restoreTime
+                        )
+                    } catch (_: Exception) {
+                        // Presence restoration must not kill the reply actor.
+                    }
+                }
+            }
+        }
+
+        private suspend fun runOneCycle() {
+            cycleMutex.withLock {
+                try {
+                    val settings = settingsStore.settings.first()
+                    if (!settings.isEnabled) return@withLock
+
+                    val assignments =
+                        assignmentStore.assignments.first()
+
+                    val allCharacters =
+                        database.characterDao().getAll().first()
+
+                    val eligible = mutableListOf<CharacterEntity>()
+
+                    for (character in allCharacters) {
+                        if (!character.isActive || character.isPaused) {
+                            continue
+                        }
+
+                        if (
+                            !settingsStore
+                                .characterAutonomyEnabled(character.id)
+                                .first()
+                        ) {
+                            continue
+                        }
+
+                        val role = modelRoleFor(character)
+
+                        if (assignments[role] == null) {
+                            continue
+                        }
+
+                        if (
+                            presenceStore.refreshPresence(character.id) ==
+                            CharacterPresence.OFFLINE
+                        ) {
+                            continue
+                        }
+
+                        eligible.add(character)
+                    }
+
+                    val character = chooseCharacter(eligible)
+                        ?: return@withLock
+
+                    if (!settingsStore.settings.first().isEnabled) {
+                        return@withLock
+                    }
+
+                    val actionResult =
+                        actionEngine.performOneAction(character.id)
+                            .getOrNull()
+
+                    if (
+                        actionResult?.performed == true &&
+                        (
+                            actionResult.actionType == "POST" ||
+                            actionResult.actionType == "COMMENT"
+                        )
+                    ) {
+                        try {
+                            SocialNotificationManager.notifyCharacterActivity(
+                                characterName = character.displayName,
+                                activityType = actionResult.actionType,
+                                detail = actionResult.detail,
+                                notificationKey =
+                                    "${character.id}_${System.currentTimeMillis()}"
+                            )
+                        } catch (_: Exception) {
+                            // Notifications are supplementary to the feed action.
+                        }
+                    }
+
+                    /*
+                     * Process pending incoming DMs before setting the
+                     * temporary Away period for the completed activity.
+                     */
+                    replyPendingMessages(character.id)
+
+                    if (
+                        settingsStore.settings.first().isEnabled &&
+                        Random.nextInt(100) < 20
+                    ) {
+                        try {
+                            val reposted =
+                                repostEngine.tryRepost(character.id)
+
+                            if (reposted) {
+                                try {
+                                    SocialNotificationManager.notifyCharacterActivity(
+                                        characterName = character.displayName,
+                                        activityType = "REPOST",
+                                        detail = "Reposted a public post.",
+                                        notificationKey =
+                                            "${character.id}_repost_${System.currentTimeMillis()}"
+                                    )
+                                } catch (_: Exception) {
+                                    // Ignore notification failures.
+                                }
+                            }
+                        } catch (_: CancellationException) {
+                            throw
+                        } catch (_: Exception) {
+                            // A repost failure does not invalidate other actions.
+                        }
+                    }
+
+                    if (actionResult?.performed == true) {
+                        try {
+                            presenceStore.setAwayUntil(
+                                characterId = character.id,
+                                untilEpochMillis =
+                                    System.currentTimeMillis() + 2L * 60_000L
+                            )
+                        } catch (_: Exception) {
+                            // Presence is independent of the completed feed action.
+                        }
+                    }
+
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (_: Exception) {
+                    // One failed cycle must not stop the foreground loop.
+                }
+            }
+        }
+
+        private suspend fun replyPendingMessages(
+            characterId: String
+        ) {
+            val snapshot =
+                presenceStore.observeSnapshot(characterId).first()
+
+            if (snapshot.presence == CharacterPresence.OFFLINE) {
+                return
+            }
+
+            val restoreTime =
+                if (
+                    snapshot.presence == CharacterPresence.AWAY
+                ) {
+                    snapshot.awayUntil
+                } else {
+                    null
+                }
+
+            if (restoreTime != null) {
+                presenceStore.clearAway()
+            }
+
+            try {
+                if (
+                    presenceStore.refreshPresence(characterId) ==
+                    CharacterPresence.OFFLINE
+                ) {
+                    return
+                }
+
+                var replied: Boolean
+
+                do {
+                    if (!settingsStore.settings.first().isEnabled) {
+                        break
+                    }
+
+                    replied =
+                        dmReplyEngine.replyToLatestIncomingMessage(
+                            characterId
+                        )
+
+                } while (replied)
+
+            } finally {
+                if (
+                    restoreTime != null &&
+                    restoreTime > System.currentTimeMillis()
+                ) {
+                    presenceStore.setAwayUntil(
+                        characterId = characterId,
+                        untilEpochMillis = restoreTime
+                    )
+                }
+            }
+        }
+
+        private fun chooseCharacter(
+            characters: List<CharacterEntity>
+        ): CharacterEntity? {
+            if (characters.isEmpty()) return null
+
+            val weighted = characters.map { character ->
+                character to postingFrequencyWeight(character)
+            }
+
+            val totalWeight = weighted.sumOf { it.second }
+            if (totalWeight <= 0) return characters.random()
+
+            var selected = Random.nextInt(totalWeight)
+
+            for ((character, weight) in weighted) {
+                selected -= weight
+                if (selected < 0) return character
+            }
+
+            return characters.last()
+        }
+
+        /**
+         * Profile-derived weights create natural variation without
+         * adding manual posting schedules or database fields.
+         */
+        private fun postingFrequencyWeight(
+            character: CharacterEntity
+        ): Int {
+            val profile = listOf(
+                character.personality,
+                character.bio,
+                character.background,
+                character.additionalTraits,
+                character.likes
+            ).joinToString(" ").lowercase()
+
+            val frequentSignals = listOf(
+                "extrovert",
+                "outgoing",
+                "chatty",
+                "social butterfly",
+                "influencer",
+                "content creator",
+                "blogger",
+                "streamer",
+                "posts often",
+                "active online"
+            )
+
+            val casualSignals = listOf(
+                "introvert",
+                "reserved",
+                "quiet",
+                "private",
+                "occasional poster",
+                "casual user",
+                "low-key",
+                "not very active online"
+            )
+
+            return when {
+                frequentSignals.any(profile::contains) -> 4
+                casualSignals.any(profile::contains) -> 1
+                character.isMajorCharacter -> 2
+                else -> 1
+            }
+        }
+
+        private fun modelRoleFor(
+            character: CharacterEntity
+        ): ModelRole {
+            return if (character.isMajorCharacter) {
+                ModelRole.MAJOR_SOCIAL
+            } else {
+                ModelRole.NPC_SOCIAL
+            }
+        }
+    }
+}
