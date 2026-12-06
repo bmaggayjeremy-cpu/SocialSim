@@ -39,7 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Image as ImageIcon
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Notifications
@@ -1208,7 +1208,7 @@ private fun ReplyComposerScreen(
                 }
             ) {
                 Icon(
-                    ImageIcon,
+                    Icons.Default.Image,
                     contentDescription = "Attach image or GIF",
                     tint = Color(0xFF1D9BF0)
                 )
@@ -1339,4 +1339,4 @@ private fun formatRelativePostDate(
         System.currentTimeMillis(),
         DateUtils.MINUTE_IN_MILLIS
     ).toString()
-} 
+}  
