@@ -68,6 +68,7 @@ import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.PostMediaRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.PostViewStore
+import com.socialsim.app.ui.components.PostBookmarkButton
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
@@ -523,6 +524,11 @@ fun PostDetailScreen(
                                     }
                                 }
 
+                                PostBookmarkButton(
+                                    postId = currentPostId,
+                                    accountId = activeAccountId.orEmpty()
+                                )
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -908,6 +914,11 @@ private fun ReplyPostCard(
                 }
             }
 
+            PostBookmarkButton(
+                postId = reply.id,
+                accountId = activeAccountId.orEmpty()
+            )
+
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1023,4 +1034,4 @@ private fun PostMediaPreview(
             }
         }
     )
-}
+} 
