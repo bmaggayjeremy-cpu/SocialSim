@@ -78,7 +78,9 @@ fun MessagesScreen(
     activeIdentityStore: ActiveIdentityStore,
     initialRecipientAccountId: String? = null,
     onRecipientHandled: () -> Unit = {},
-    onOpenProfile: (String) -> Unit = {}
+    onOpenProfile: (String) -> Unit = {},
+    showInvitationForm: Boolean = false,
+    onInvitationFormChange: (Boolean) -> Unit = {}
 ) {
     var selectedSection by remember { mutableStateOf("DIRECT") }
     var isDirectConversationOpen by remember { mutableStateOf(false) }
@@ -100,7 +102,7 @@ fun MessagesScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 1.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -136,6 +138,8 @@ fun MessagesScreen(
                 initialRecipientAccountId = initialRecipientAccountId,
                 onRecipientHandled = onRecipientHandled,
                 onOpenProfile = onOpenProfile,
+                showInvitationForm = showInvitationForm,
+                onInvitationFormChange = onInvitationFormChange,
                 onConversationVisibilityChanged = {
                     isDirectConversationOpen = it
                 }
@@ -186,6 +190,8 @@ private fun DirectMessagesContent(
     initialRecipientAccountId: String?,
     onRecipientHandled: () -> Unit,
     onOpenProfile: (String) -> Unit,
+    showInvitationForm: Boolean,
+    onInvitationFormChange: (Boolean) -> Unit,
     onConversationVisibilityChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -301,7 +307,7 @@ private fun DirectMessagesContent(
     var messageText by remember { mutableStateOf("") }
     var invitationActivity by remember { mutableStateOf("") }
     var invitationLocation by remember { mutableStateOf("") }
-    var showInvitationForm by remember { mutableStateOf(false) }
+    var showSuggestedSection by remember { mutableStateOf(true) }
     var statusMessage by remember { mutableStateOf("") }
 
     val selectedConversation = conversations.firstOrNull {
@@ -388,7 +394,7 @@ private fun DirectMessagesContent(
         messageText = ""
         invitationActivity = ""
         invitationLocation = ""
-        showInvitationForm = false
+        onInvitationFormChange(false)
         statusMessage = ""
     }
 
@@ -429,7 +435,7 @@ private fun DirectMessagesContent(
             messageText = ""
             invitationActivity = ""
             invitationLocation = ""
-            showInvitationForm = false
+            onInvitationFormChange(false)
             statusMessage = ""
         } catch (exception: Exception) {
             selectedConversationId = null
@@ -472,10 +478,10 @@ private fun DirectMessagesContent(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 6.dp,
+                    top = 0.dp,
                     bottom = 88.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 item {
                     Text(
@@ -561,17 +567,33 @@ private fun DirectMessagesContent(
                     }
                 }
 
-                if (suggestedAccounts.isNotEmpty()) {
+                if (suggestedAccounts.isNotEmpty() && showSuggestedSection) {
                     item {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text(
-                                text = "Suggested",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Suggested",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(
+                                    onClick = { showSuggestedSection = false },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Text(
+                                        text = "×",
+                                        color = MessagesSecondaryText,
+                                        style = MaterialTheme.typography.titleLarge
+                                    )
+                                }
+                            }
                             Text(
                                 text = "Start a conversation",
                                 style = MaterialTheme.typography.bodySmall,
@@ -730,7 +752,7 @@ private fun DirectMessagesContent(
                         messageText = ""
                         invitationActivity = ""
                         invitationLocation = ""
-                        showInvitationForm = false
+                        onInvitationFormChange(false)
                         statusMessage = ""
                     }
                 ) {
@@ -898,55 +920,29 @@ private fun DirectMessagesContent(
                     }
                 }
 
-                if (recipientIsTyping) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, top = 5.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Text(
-                                text = otherAccount?.displayName ?: "Character",
-                                color = MessagesSecondaryText,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Text(
-                                text = "Typing...",
-                                color = MessagesAccentBlue,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
             }
 
-            if (isAIConversation) {
+            if (isAIConversation && showInvitationForm) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MessagesInputSurface)
                         .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            showInvitationForm = !showInvitationForm
-                            statusMessage = ""
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
                     ) {
                         Text(
-                            if (showInvitationForm) {
-                                "Close event invitation"
-                            } else {
-                                "Send event invitation"
-                            }
+                            text = "Close",
+                            modifier = Modifier.clickable {
+                                onInvitationFormChange(false)
+                            },
+                            color = MessagesAccentBlue,
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
 
-                    if (showInvitationForm) {
                         Column(
                             modifier = Modifier.padding(
                                 horizontal = 4.dp,
@@ -1002,7 +998,7 @@ private fun DirectMessagesContent(
                                                 )
                                                 invitationActivity = ""
                                                 invitationLocation = ""
-                                                showInvitationForm = false
+                                                onInvitationFormChange(false)
                                                 statusMessage = "Event invitation sent."
                                             } catch (exception: Exception) {
                                                 statusMessage = exception.message
@@ -1019,7 +1015,29 @@ private fun DirectMessagesContent(
                                 Text("Send invitation")
                             }
                         }
-                    }
+                }
+            }
+
+            if (recipientIsTyping) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MessagesInputSurface)
+                        .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        text = otherAccount?.displayName ?: "Character",
+                        color = MessagesSecondaryText,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = "Typing...",
+                        color = MessagesAccentBlue,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
 
@@ -1460,4 +1478,4 @@ private fun MessagesHairline() {
             .height(1.dp)
             .background(MessagesDividerColor)
     )
-} 
+}  
