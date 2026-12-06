@@ -519,7 +519,7 @@ object LiveAutonomyRuntime {
                     snapshot.awayUntil != null
                 ) {
                     restoreAwayUntil = snapshot.awayUntil
-                    presenceStore.clearAway()
+                    presenceStore.clearAway(characterId)
                 }
 
                 if (
@@ -752,7 +752,7 @@ object LiveAutonomyRuntime {
                 }
 
             if (restoreTime != null) {
-                presenceStore.clearAway()
+                presenceStore.clearAway(characterId)
             }
 
             try {
@@ -869,4 +869,4 @@ object LiveAutonomyRuntime {
             }
         }
     }
-}
+} 
