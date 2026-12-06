@@ -77,6 +77,7 @@ import com.socialsim.app.data.repository.GroupChatRepository
 import com.socialsim.app.data.repository.MajorAIModerationRepository
 import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostRepository
+import com.socialsim.app.data.repository.PostMediaRepository
 import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RoleplaySceneRepository
@@ -478,6 +479,13 @@ private fun SocialSimApp(
         )
     }
 
+    val postMediaRepository = remember(database, appContext) {
+        PostMediaRepository(
+            context = appContext,
+            database = database
+        )
+    }
+
     val followRepository = remember(database) {
         FollowRepository(
             accountDao = database.accountDao(),
@@ -581,16 +589,29 @@ private fun SocialSimApp(
     // to the exact profile/tab state that opened the post.
     var selectedPostId by rememberSaveable { mutableStateOf<String?>(null) }
     var showPostDetail by rememberSaveable { mutableStateOf(false) }
+    val postDetailNavigationStack = remember { mutableStateListOf<String>() }
 
     fun openPostDetail(postId: String) {
         if (postId.isBlank()) return
+        val current = selectedPostId
+        if (showPostDetail && !current.isNullOrBlank() && current != postId) {
+            postDetailNavigationStack.add(current)
+        } else if (!showPostDetail) {
+            postDetailNavigationStack.clear()
+        }
         selectedPostId = postId
         showPostDetail = true
     }
 
     fun closePostDetail() {
-        showPostDetail = false
-        selectedPostId = null
+        if (postDetailNavigationStack.isNotEmpty()) {
+            selectedPostId = postDetailNavigationStack.removeAt(
+                postDetailNavigationStack.lastIndex
+            )
+        } else {
+            showPostDetail = false
+            selectedPostId = null
+        }
     }
 
     val profileNavigationStack = remember {
@@ -657,7 +678,9 @@ private fun SocialSimApp(
      * quick shortcuts so both navigation methods behave consistently.
      */
     fun navigateToTab(tab: SocialTab) {
-        closePostDetail()
+        showPostDetail = false
+        selectedPostId = null
+        postDetailNavigationStack.clear()
         selectedTab = tab
         showRoleplayScene = false
         showBackupRestore = false
@@ -941,7 +964,11 @@ private fun SocialSimApp(
                         PostDetailScreen(
                             postId = selectedPostId!!,
                             postRepository = postRepository,
+                            postMediaRepository = postMediaRepository,
                             activeIdentityStore = activeIdentityStore,
+                            onOpenPost = { replyPostId ->
+                                openPostDetail(replyPostId)
+                            },
                             onBack = { closePostDetail() }
                         )
                     }
@@ -1164,4 +1191,4 @@ private fun ManageAdminShortcuts(
         }
     }
 }
-  
+   
