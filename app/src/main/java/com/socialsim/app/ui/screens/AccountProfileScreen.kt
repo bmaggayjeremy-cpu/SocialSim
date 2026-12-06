@@ -27,8 +27,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -39,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +70,7 @@ import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ProfileAppearanceRepository
 import com.socialsim.app.data.repository.ProfileBanner
+import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.ui.components.CharacterPresenceIndicator
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -88,7 +98,8 @@ fun AccountProfileScreen(
     onBack: () -> Unit,
     onOpenProfile: (String) -> Unit,
     onShowConnections: (String, String) -> Unit,
-    onMessageAccount: (String) -> Unit
+    onMessageAccount: (String) -> Unit,
+    onOpenPost: (String) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -102,6 +113,10 @@ fun AccountProfileScreen(
 
     val presenceStore = remember(context) {
         CharacterPresenceStore(context.applicationContext)
+    }
+
+    val postViewStore = remember(context) {
+        PostViewStore(context.applicationContext)
     }
 
     val scope = rememberCoroutineScope()
@@ -219,7 +234,7 @@ fun AccountProfileScreen(
         }
     }
 
-    var selectedTab by remember(accountId) {
+    var selectedTab by rememberSaveable(accountId) {
         mutableStateOf(AccountProfileTab.POSTS)
     }
 
@@ -572,7 +587,10 @@ fun AccountProfileScreen(
                         linkedCharacter = linkedCharacter,
                         postRepository = postRepository,
                         database = database,
-                        selectedTab = selectedTab
+                        selectedTab = selectedTab,
+                        activeAccountId = activeAccountId,
+                        postViewStore = postViewStore,
+                        onOpenPost = onOpenPost
                     )
                 }
             }
@@ -877,7 +895,10 @@ private fun AccountProfileTimeline(
     linkedCharacter: CharacterEntity?,
     postRepository: PostRepository,
     database: AppDatabase,
-    selectedTab: AccountProfileTab
+    selectedTab: AccountProfileTab,
+    activeAccountId: String?,
+    postViewStore: PostViewStore,
+    onOpenPost: (String) -> Unit
 ) {
     val posts by postRepository
         .postsForAccount(account.id)
@@ -946,7 +967,11 @@ private fun AccountProfileTimeline(
                     linkedCharacter = linkedCharacter,
                     post = post,
                     database = database,
-                    isRepost = selectedTab == AccountProfileTab.REPOSTS
+                    isRepost = selectedTab == AccountProfileTab.REPOSTS,
+                    activeAccountId = activeAccountId,
+                    postRepository = postRepository,
+                    postViewStore = postViewStore,
+                    onOpenPost = onOpenPost
                 )
             }
         }
@@ -959,86 +984,115 @@ private fun AccountProfilePostRow(
     linkedCharacter: CharacterEntity?,
     post: PostEntity,
     database: AppDatabase,
-    isRepost: Boolean
+    isRepost: Boolean,
+    activeAccountId: String?,
+    postRepository: PostRepository,
+    postViewStore: PostViewStore,
+    onOpenPost: (String) -> Unit
 ) {
-    var originalPost by remember(post.id) {
-        mutableStateOf<PostEntity?>(null)
+    val scope = rememberCoroutineScope()
+    var originalPost by remember(post.id) { mutableStateOf<PostEntity?>(null) }
+    var actionMessage by remember(post.id) { mutableStateOf<String?>(null) }
+    val viewedPostId = if (isRepost) post.quotedPostId ?: post.id else post.id
+    val displayPost = if (isRepost) originalPost else post
+    val isLiked by if (activeAccountId.isNullOrBlank()) {
+        remember(post.id) { flowOf(false) }.collectAsStateWithLifecycle(initialValue = false)
+    } else {
+        remember(post.id, activeAccountId) {
+            postRepository.isLiked(viewedPostId, activeAccountId)
+        }.collectAsStateWithLifecycle(initialValue = false)
     }
+    val viewCount by remember(viewedPostId) {
+        postViewStore.observeViewCount(viewedPostId)
+    }.collectAsStateWithLifecycle(initialValue = 0)
 
     LaunchedEffect(post.quotedPostId, isRepost) {
         originalPost = null
-
         if (isRepost && !post.quotedPostId.isNullOrBlank()) {
-            originalPost = database.postDao()
-                .getById(post.quotedPostId!!)
+            originalPost = database.postDao().getById(post.quotedPostId!!)
                 ?.takeIf { !it.isDeleted }
         }
     }
 
-    val authorName = linkedCharacter?.displayName
-        ?: account.displayName
+    val authorName = linkedCharacter?.displayName ?: account.displayName
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .clickable { onOpenPost(viewedPostId) }
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
+        if (isRepost) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Repeat, contentDescription = null, tint = AccountProfileBlue, modifier = Modifier.size(15.dp))
+                Text(" Reposted", color = AccountProfileBlue, style = MaterialTheme.typography.labelMedium)
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             SocialAvatar(
                 displayName = authorName,
-                accountId = account.id,
-                characterId = post.authorCharacterId ?: linkedCharacter?.id,
+                accountId = displayPost?.authorAccountId ?: account.id,
+                characterId = displayPost?.authorCharacterId ?: linkedCharacter?.id,
                 size = 42.dp
             )
-
             Spacer(Modifier.width(10.dp))
-
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = authorName,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = "@${account.username}",
-                    color = AccountProfileMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(authorName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("@${account.username}", color = AccountProfileMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-
-        if (isRepost) {
-            Text(
-                text = "Reposted",
-                color = AccountProfileBlue,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 52.dp, top = 8.dp)
-            )
-        }
-
-        val displayContent = if (isRepost) {
-            originalPost?.content ?: "Shared a post"
-        } else {
-            post.content
-        }
-
+        val displayContent = if (isRepost) originalPost?.content ?: "Shared a post" else post.content
         if (displayContent.isNotBlank()) {
-            Text(
-                text = displayContent,
-                color = Color.White,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(start = 52.dp, top = 8.dp)
-            )
+            Text(displayContent, color = Color.White, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 52.dp, top = 8.dp))
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 44.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { onOpenPost(viewedPostId) }) {
+                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Reply", tint = AccountProfileMuted)
+                }
+                Text((displayPost?.replyCount ?: post.replyCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = !activeAccountId.isNullOrBlank() && !isRepost,
+                    onClick = {
+                        val viewer = activeAccountId ?: return@IconButton
+                        scope.launch {
+                            try {
+                                val created = postRepository.repost(viewedPostId, viewer, null)
+                                actionMessage = if (created) "Reposted" else "Already reposted"
+                            } catch (e: Exception) { actionMessage = e.message ?: "Could not repost" }
+                        }
+                    }
+                ) { Icon(Icons.Default.Repeat, contentDescription = "Repost", tint = AccountProfileMuted) }
+                Text((displayPost?.repostCount ?: post.repostCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = !activeAccountId.isNullOrBlank(),
+                    onClick = {
+                        val viewer = activeAccountId ?: return@IconButton
+                        scope.launch {
+                            try { postRepository.toggleLike(viewedPostId, viewer) }
+                            catch (e: Exception) { actionMessage = e.message ?: "Could not update like" }
+                        }
+                    }
+                ) {
+                    Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Like", tint = if (isLiked) Color(0xFFF91880) else AccountProfileMuted)
+                }
+                Text((displayPost?.likeCount ?: post.likeCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Visibility, contentDescription = "Views", tint = AccountProfileMuted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(viewCount.toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        actionMessage?.let { Text(it, color = AccountProfileBlue, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 52.dp)) }
     }
-
-    HorizontalDivider(
-        thickness = 1.dp,
-        color = AccountProfileDivider
-    )
+    HorizontalDivider(thickness = 1.dp, color = AccountProfileDivider)
 } 
