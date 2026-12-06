@@ -170,7 +170,7 @@ fun ExploreScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item {
-            Column(Modifier.padding(top = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Explore", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
                 Text("Discover accounts and posts in your SocialSim world.", style = MaterialTheme.typography.bodySmall, color = ExploreMutedTextColor)
             }
@@ -179,14 +179,14 @@ fun ExploreScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it; statusMessage = null },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
                 placeholder = { Text("Search accounts and posts") }
             )
         }
         item {
-            Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ExploreFilterButton("All", selectedFilter == ExploreFilter.ALL) { selectedFilter = ExploreFilter.ALL }
                 ExploreFilterButton("Accounts", selectedFilter == ExploreFilter.ACCOUNTS) { selectedFilter = ExploreFilter.ACCOUNTS }
                 ExploreFilterButton("Posts", selectedFilter == ExploreFilter.POSTS) { selectedFilter = ExploreFilter.POSTS }
@@ -199,7 +199,7 @@ fun ExploreScreen(
             } else {
                 item {
                     Card(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp).clickable { onOpenProfile(selectedAccount.id) },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).clickable { onOpenProfile(selectedAccount.id) },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         shape = RoundedCornerShape(16.dp)
                     ) {
@@ -339,7 +339,7 @@ private fun ExploreFilterButton(label: String, selected: Boolean, onClick: () ->
 
 @Composable
 private fun ExploreSectionHeading(title: String, subtitle: String) {
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = ExploreMutedTextColor)
     }
@@ -348,7 +348,7 @@ private fun ExploreSectionHeading(title: String, subtitle: String) {
 @Composable
 private fun TrendingTopicCard(topic: String, postCount: Int, onClick: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text("Trending topic", style = MaterialTheme.typography.labelSmall, color = ExploreMutedTextColor)
@@ -387,8 +387,8 @@ private fun HappeningPostCard(
     }.collectAsStateWithLifecycle(initialValue = 0)
 
     Column(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenPost).padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenPost).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().clickable(enabled = !accountId.isNullOrBlank()) {
@@ -464,7 +464,7 @@ private fun DiscoverAccountRow(
     val coroutineScope = rememberCoroutineScope()
     var isProcessing by remember(account.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.clickable { onOpenProfile(account.id) }) {
                 SocialAvatar(displayName = account.displayName, accountId = account.id, size = 44.dp)
             }
