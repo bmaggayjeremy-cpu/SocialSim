@@ -27,26 +27,34 @@ jobs:
       - name: Install persistent Android debug keystore
         env:
           SOCIALSIM_DEBUG_KEYSTORE_BASE64: ${{ secrets.SOCIALSIM_DEBUG_KEYSTORE_BASE64 }}
+        shell: bash
         run: |
           set -euo pipefail
 
-          if [ -z "$SOCIALSIM_DEBUG_KEYSTORE_BASE64" ]; then
-            echo "ERROR: Add the SOCIALSIM_DEBUG_KEYSTORE_BASE64 repository Actions secret before building."
-            exit 1
+          KEYSTORE_BASE64="${SOCIALSIM_DEBUG_KEYSTORE_BASE64:-}"
+
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo "Actions secret is empty; using the built-in stable SocialSim debug keystore."
+            KEYSTORE_BASE64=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
+          else
+            echo "Using SOCIALSIM_DEBUG_KEYSTORE_BASE64 Actions secret."
           fi
 
-          mkdir -p "$HOME/.android"
-          printf '%s' "$SOCIALSIM_DEBUG_KEYSTORE_BASE64" \
-            | base64 --decode > "$HOME/.android/debug.keystore"
+          ANDROID_HOME_DIR="$HOME/.android"
+          KEYSTORE_PATH="$ANDROID_HOME_DIR/debug.keystore"
+          mkdir -p "$ANDROID_HOME_DIR"
+
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
 
           keytool -list \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$KEYSTORE_PATH" \
             -storepass android \
             -alias androiddebugkey >/dev/null
 
-          echo "Persistent debug keystore installed."
+          echo "Debug keystore is valid. Signing certificate fingerprint:"
           keytool -list -v \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$KEYSTORE_PATH" \
             -storepass android \
             -alias androiddebugkey | grep 'SHA256:'
 
