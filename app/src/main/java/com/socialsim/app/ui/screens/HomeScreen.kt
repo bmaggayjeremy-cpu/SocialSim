@@ -76,6 +76,7 @@ import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.UnreadCountRepository
+import com.socialsim.app.ui.components.PostBookmarkButton
 import com.socialsim.app.ui.components.UnreadCountBadge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
@@ -279,106 +280,118 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Home", style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground)
-                        Spacer(Modifier.height(3.dp))
-                        Text("Your SocialSim world", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Box {
-                        IconButton(onClick = refreshTimeline) {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = "Refresh timeline",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Home",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "Your SocialSim world",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = refreshTimeline) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Refresh timeline",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = {
+                                if (selectedAccountId.isNotBlank()) {
+                                    unreadCountRepository.markNotificationsRead(selectedAccountId)
+                                }
+                                showNotifications = true
+                            }) {
+                                Icon(
+                                    Icons.Default.Notifications,
+                                    contentDescription = "Open notifications",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            UnreadCountBadge(
+                                count = unreadNotificationCount,
+                                modifier = Modifier.align(Alignment.TopEnd)
                             )
                         }
                     }
-                    Box {
-                        IconButton(onClick = {
-                            if (selectedAccountId.isNotBlank()) {
-                                unreadCountRepository.markNotificationsRead(selectedAccountId)
-                            }
-                            showNotifications = true
-                        }) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Open notifications",
-                                tint = MaterialTheme.colorScheme.primary)
-                        }
-                        UnreadCountBadge(
-                            count = unreadNotificationCount,
-                            modifier = Modifier.align(Alignment.TopEnd)
+                    Text(
+                        text = if (selectedAccountId.isBlank()) {
+                            "Choose a MAIN, ALT, or Major Character identity to interact."
+                        } else "Interacting as @${activeAccount?.username.orEmpty()}.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+            }
+            item {
+                TabRow(
+                    selectedTabIndex = selectedFeedTab,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.primary
+                ) {
+                    Tab(
+                        selected = selectedFeedTab == 0,
+                        onClick = { selectedFeedTab = 0 },
+                        modifier = Modifier.height(56.dp)
+                    ) {
+                        Text("For you", modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                    Tab(
+                        selected = selectedFeedTab == 1,
+                        onClick = { selectedFeedTab = 1 },
+                        modifier = Modifier.height(56.dp)
+                    ) {
+                        Text("Following", modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                }
+            }
+            if (visibleFeedPosts.isEmpty()) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                        EmptySectionCard(
+                            title = if (selectedFeedTab == 0) "Your timeline is empty"
+                            else "No posts from followed accounts yet",
+                            description = if (selectedFeedTab == 0) {
+                                "Public posts will appear here as soon as an account shares something."
+                            } else if (selectedAccountId.isBlank()) {
+                                "Choose a MAIN, ALT, or Major Character identity to see its Following timeline."
+                            } else "Follow accounts in Explore and their public posts will appear here."
                         )
                     }
                 }
-                Text(
-                    text = if (selectedAccountId.isBlank()) {
-                        "Choose a MAIN, ALT, or Major Character identity to interact."
-                    } else "Interacting as @${activeAccount?.username.orEmpty()}.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        }
-        item {
-            TabRow(
-                selectedTabIndex = selectedFeedTab,
-                containerColor = MaterialTheme.colorScheme.background,
-                contentColor = MaterialTheme.colorScheme.primary
-            ) {
-                Tab(
-                    selected = selectedFeedTab == 0,
-                    onClick = { selectedFeedTab = 0 },
-                    modifier = Modifier.height(56.dp)
-                ) {
-                    Text("For you", modifier = Modifier.padding(vertical = 10.dp))
-                }
-                Tab(
-                    selected = selectedFeedTab == 1,
-                    onClick = { selectedFeedTab = 1 },
-                    modifier = Modifier.height(56.dp)
-                ) {
-                    Text("Following", modifier = Modifier.padding(vertical = 10.dp))
-                }
-            }
-        }
-        if (visibleFeedPosts.isEmpty()) {
-            item {
-                Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                    EmptySectionCard(
-                        title = if (selectedFeedTab == 0) "Your timeline is empty"
-                            else "No posts from followed accounts yet",
-                        description = if (selectedFeedTab == 0) {
-                            "Public posts will appear here as soon as an account shares something."
-                        } else if (selectedAccountId.isBlank()) {
-                            "Choose a MAIN, ALT, or Major Character identity to see its Following timeline."
-                        } else "Follow accounts in Explore and their public posts will appear here."
+            } else {
+                items(items = visibleFeedPosts, key = { it.post.id }) { feedPost ->
+                    FeedPostCard(
+                        feedPost = feedPost,
+                        postRepository = postRepository,
+                        postViewStore = postViewStore,
+                        postInteractionDao = database.postInteractionDao(),
+                        selectedAccountId = selectedAccountId,
+                        selectedCharacterId = activeCharacterId,
+                        onOpenProfile = onOpenProfile,
+                        onOpenPost = { selectedPostId = it }
                     )
                 }
             }
-        } else {
-            items(items = visibleFeedPosts, key = { it.post.id }) { feedPost ->
-                FeedPostCard(
-                    feedPost = feedPost,
-                    postRepository = postRepository,
-                    postViewStore = postViewStore,
-                    postInteractionDao = database.postInteractionDao(),
-                    selectedAccountId = selectedAccountId,
-                    selectedCharacterId = activeCharacterId,
-                    onOpenProfile = onOpenProfile,
-                    onOpenPost = { selectedPostId = it }
-                )
-            }
-        }
         }
         if (isRefreshing || pullDistance.floatValue > 0f) {
             Text(
@@ -469,16 +482,24 @@ private fun FeedPostCard(
                 },
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(displayName, style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface)
-                Text("@$username · ${formatRelativePostDate(post.createdAt)}",
+                Text(
+                    displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "@$username · ${formatRelativePostDate(post.createdAt)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         if (post.content.isNotBlank()) {
-            Text(post.content, style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                post.content,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
         if (!mediaUri.isNullOrBlank()) {
             if (isVideo) {
@@ -492,9 +513,11 @@ private fun FeedPostCard(
                     contentScale = ContentScale.Fit
                 )
             } else {
-                Text("This photo could not be displayed.",
+                Text(
+                    "This photo could not be displayed.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         Row(
@@ -504,11 +527,17 @@ private fun FeedPostCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { showComments = !showComments }) {
-                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Reply",
-                        tint = HomeMutedColor)
+                    Icon(
+                        Icons.Default.ChatBubbleOutline,
+                        contentDescription = "Reply",
+                        tint = HomeMutedColor
+                    )
                 }
-                Text(post.replyCount.toString(), style = MaterialTheme.typography.labelSmall,
-                    color = HomeMutedColor)
+                Text(
+                    post.replyCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
@@ -529,11 +558,17 @@ private fun FeedPostCard(
                         }
                     }
                 ) {
-                    Icon(Icons.Default.Repeat, contentDescription = "Repost",
-                        tint = if (isReposted) HomeRepostedColor else HomeMutedColor)
+                    Icon(
+                        Icons.Default.Repeat,
+                        contentDescription = "Repost",
+                        tint = if (isReposted) HomeRepostedColor else HomeMutedColor
+                    )
                 }
-                Text(post.repostCount.toString(), style = MaterialTheme.typography.labelSmall,
-                    color = HomeMutedColor)
+                Text(
+                    post.repostCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
@@ -555,20 +590,37 @@ private fun FeedPostCard(
                         tint = if (isLiked) HomeLikedColor else HomeMutedColor
                     )
                 }
-                Text(post.likeCount.toString(), style = MaterialTheme.typography.labelSmall,
-                    color = HomeMutedColor)
+                Text(
+                    post.likeCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
             }
+            PostBookmarkButton(
+                postId = post.id,
+                accountId = selectedAccountId
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Visibility, contentDescription = "Views",
-                    tint = HomeMutedColor, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Default.Visibility,
+                    contentDescription = "Views",
+                    tint = HomeMutedColor,
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(Modifier.width(4.dp))
-                Text(viewCount.toString(), style = MaterialTheme.typography.labelSmall,
-                    color = HomeMutedColor)
+                Text(
+                    viewCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
             }
         }
         statusMessage?.let {
-            Text(it, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall)
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
         if (showComments) {
             CommentSection(
@@ -628,19 +680,27 @@ private fun CommentSection(
     var replyTargetLabel by rememberSaveable(parentPostId) { mutableStateOf("the post") }
     var statusMessage by remember(parentPostId) { mutableStateOf<String?>(null) }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Replies", style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface)
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            "Replies",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
         if (comments.isEmpty()) {
-            Text("No replies yet. Start the conversation.",
+            Text(
+                "No replies yet. Start the conversation.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall)
+                style = MaterialTheme.typography.bodySmall
+            )
         }
         comments.forEach { comment ->
             CommentRow(
                 comment = comment,
                 postRepository = postRepository,
+                selectedAccountId = selectedAccountId,
                 onReply = {
                     replyTargetId = comment.post.id
                     replyTargetLabel = comment.authorCharacter?.displayName
@@ -651,9 +711,11 @@ private fun CommentSection(
         }
         if (replyTargetId != parentPostId) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Replying to $replyTargetLabel",
+                Text(
+                    "Replying to $replyTargetLabel",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary)
+                    color = MaterialTheme.colorScheme.primary
+                )
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = {
                     replyTargetId = parentPostId
@@ -665,7 +727,9 @@ private fun CommentSection(
             value = commentText,
             onValueChange = { commentText = it; statusMessage = null },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text(if (replyTargetId == parentPostId) "Write a reply" else "Write a response") },
+            label = {
+                Text(if (replyTargetId == parentPostId) "Write a reply" else "Write a response")
+            },
             minLines = 2,
             maxLines = 4
         )
@@ -692,10 +756,15 @@ private fun CommentSection(
                 }
             },
             modifier = Modifier.fillMaxWidth()
-        ) { Text(if (replyTargetId == parentPostId) "Post reply" else "Send response") }
+        ) {
+            Text(if (replyTargetId == parentPostId) "Post reply" else "Send response")
+        }
         statusMessage?.let {
-            Text(it, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall)
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 }
@@ -704,6 +773,7 @@ private fun CommentSection(
 private fun CommentRow(
     comment: FeedComment,
     postRepository: PostRepository,
+    selectedAccountId: String,
     onReply: () -> Unit,
     onOpenProfile: (String) -> Unit
 ) {
@@ -715,8 +785,10 @@ private fun CommentRow(
         ?: comment.author?.username ?: "unknown"
     val authorAccountId = comment.author?.id
 
-    Column(modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, top = 5.dp, bottom = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
                 authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
@@ -729,25 +801,42 @@ private fun CommentRow(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
-                authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
-            }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Column(
+                modifier = Modifier.clickable(enabled = !authorAccountId.isNullOrBlank()) {
+                    authorAccountId?.takeIf { it.isNotBlank() }?.let(onOpenProfile)
+                },
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
                 Text(displayName, style = MaterialTheme.typography.labelLarge)
-                Text("@$username", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "@$username",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
-        Text(comment.post.content, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface)
-        TextButton(onClick = onReply) { Text("Reply") }
+        Text(
+            comment.post.content,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onReply) { Text("Reply") }
+            PostBookmarkButton(
+                postId = comment.post.id,
+                accountId = selectedAccountId
+            )
+        }
         replies.forEach { reply ->
             val replyName = reply.authorCharacter?.displayName
                 ?: reply.author?.displayName ?: "Unknown account"
             val replyUsername = reply.authorCharacter?.username
                 ?: reply.author?.username ?: "unknown"
             val replyAccountId = reply.author?.id
-            Column(modifier = Modifier.padding(start = 18.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier.padding(start = 18.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Text(
                     "↳ $replyName · @$replyUsername",
                     modifier = Modifier.clickable(enabled = !replyAccountId.isNullOrBlank()) {
@@ -756,8 +845,15 @@ private fun CommentRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(reply.post.content, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    reply.post.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                PostBookmarkButton(
+                    postId = reply.post.id,
+                    accountId = selectedAccountId
+                )
             }
         }
     }
