@@ -71,6 +71,8 @@ import com.socialsim.app.data.repository.PostRepository
 import com.socialsim.app.data.repository.ProfileAppearanceRepository
 import com.socialsim.app.data.repository.ProfileBanner
 import com.socialsim.app.data.repository.PostViewStore
+import com.socialsim.app.data.repository.PostBookmarkStore
+import com.socialsim.app.ui.components.PostBookmarkButton
 import com.socialsim.app.ui.components.CharacterPresenceIndicator
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -86,7 +88,8 @@ private enum class AccountProfileTab {
     POSTS,
     REPLIES,
     REPOSTS,
-    LIKES
+    LIKES,
+    FAVORITES
 }
 
 @Composable
@@ -753,6 +756,7 @@ private fun ProfileSubTabs(
                         AccountProfileTab.REPLIES -> "Replies"
                         AccountProfileTab.REPOSTS -> "Reposts"
                         AccountProfileTab.LIKES -> "Likes"
+                        AccountProfileTab.FAVORITES -> "Favorites"
                     },
                     color = if (selected) Color.White else AccountProfileMuted,
                     fontWeight = if (selected) {
@@ -914,6 +918,20 @@ private fun AccountProfileTimeline(
         .likedPostsForAccount(account.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val bookmarkStore = remember(context) {
+        PostBookmarkStore(context.applicationContext)
+    }
+    val favoritePostIds by remember(bookmarkStore, account.id) {
+        bookmarkStore.observeFavoritePostIds(account.id)
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
+
+    // This Room Flow observes every non-archived post, including replies, so
+    // favorite cards refresh when their live counts or content change.
+    val allAvailablePosts by database.postDao()
+        .getTimeline()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
     val visiblePosts = when (selectedTab) {
         AccountProfileTab.POSTS -> posts.filter {
             it.parentPostId == null &&
@@ -934,6 +952,12 @@ private fun AccountProfileTimeline(
         AccountProfileTab.LIKES -> likedPosts.filter {
             !it.isDeleted && it.parentPostId == null
         }
+
+        AccountProfileTab.FAVORITES -> allAvailablePosts.filter {
+            it.id in favoritePostIds &&
+                !it.isDeleted &&
+                !it.postType.equals("REPOST", true)
+        }.sortedByDescending { it.createdAt }
     }
 
     if (visiblePosts.isEmpty()) {
@@ -949,6 +973,7 @@ private fun AccountProfileTimeline(
                     AccountProfileTab.REPLIES -> "No replies yet"
                     AccountProfileTab.REPOSTS -> "No reposts yet"
                     AccountProfileTab.LIKES -> "No liked posts yet"
+                    AccountProfileTab.FAVORITES -> "No favorites yet"
                 },
                 color = Color.White,
                 style = MaterialTheme.typography.titleMedium,
@@ -965,6 +990,8 @@ private fun AccountProfileTimeline(
                         "Posts shared again by this account will appear here."
                     AccountProfileTab.LIKES ->
                         "Posts liked by this account will appear here."
+                    AccountProfileTab.FAVORITES ->
+                        "Posts and replies bookmarked by this account will appear here."
                 },
                 color = AccountProfileMuted,
                 style = MaterialTheme.typography.bodySmall
@@ -979,7 +1006,9 @@ private fun AccountProfileTimeline(
                     post = post,
                     database = database,
                     isRepost = selectedTab == AccountProfileTab.REPOSTS,
-                    isReply = selectedTab == AccountProfileTab.REPLIES,
+                    isReply = selectedTab == AccountProfileTab.REPLIES ||
+                        (selectedTab == AccountProfileTab.FAVORITES && post.parentPostId != null),
+                    showActualAuthor = selectedTab == AccountProfileTab.FAVORITES,
                     activeAccountId = activeAccountId,
                     postRepository = postRepository,
                     postViewStore = postViewStore,
@@ -998,6 +1027,7 @@ private fun AccountProfilePostRow(
     database: AppDatabase,
     isRepost: Boolean,
     isReply: Boolean,
+    showActualAuthor: Boolean,
     activeAccountId: String?,
     postRepository: PostRepository,
     postViewStore: PostViewStore,
@@ -1008,6 +1038,26 @@ private fun AccountProfilePostRow(
     var actionMessage by remember(post.id) { mutableStateOf<String?>(null) }
     val viewedPostId = if (isRepost) post.quotedPostId ?: post.id else post.id
     val displayPost = if (isRepost) originalPost else post
+    var resolvedAuthor by remember(viewedPostId) {
+        mutableStateOf<AccountEntity?>(null)
+    }
+    var resolvedCharacter by remember(viewedPostId) {
+        mutableStateOf<CharacterEntity?>(null)
+    }
+
+    LaunchedEffect(displayPost?.authorAccountId, displayPost?.authorCharacterId) {
+        resolvedAuthor = null
+        resolvedCharacter = null
+        val authorAccountId = displayPost?.authorAccountId
+        if (!authorAccountId.isNullOrBlank()) {
+            resolvedAuthor = database.accountDao().getById(authorAccountId)
+        }
+        val authorCharacterId = displayPost?.authorCharacterId
+        if (!authorCharacterId.isNullOrBlank()) {
+            resolvedCharacter = database.characterDao().getById(authorCharacterId)
+        }
+    }
+
     val isLiked by if (activeAccountId.isNullOrBlank()) {
         remember(post.id) { flowOf(false) }.collectAsStateWithLifecycle(initialValue = false)
     } else {
@@ -1048,7 +1098,18 @@ private fun AccountProfilePostRow(
         }
     }
 
-    val authorName = linkedCharacter?.displayName ?: account.displayName
+    val authorName = if (showActualAuthor) {
+        resolvedCharacter?.displayName
+            ?: resolvedAuthor?.displayName
+            ?: "Unknown account"
+    } else {
+        linkedCharacter?.displayName ?: account.displayName
+    }
+    val authorUsername = if (showActualAuthor) {
+        resolvedCharacter?.username ?: resolvedAuthor?.username ?: "unknown"
+    } else {
+        linkedCharacter?.username ?: account.username
+    }
 
     Column(
         modifier = Modifier
@@ -1065,14 +1126,22 @@ private fun AccountProfilePostRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             SocialAvatar(
                 displayName = authorName,
-                accountId = displayPost?.authorAccountId ?: account.id,
-                characterId = displayPost?.authorCharacterId ?: linkedCharacter?.id,
+                accountId = if (showActualAuthor) {
+                    resolvedAuthor?.id ?: displayPost?.authorAccountId
+                } else {
+                    displayPost?.authorAccountId ?: account.id
+                },
+                characterId = if (showActualAuthor) {
+                    resolvedCharacter?.id ?: displayPost?.authorCharacterId
+                } else {
+                    displayPost?.authorCharacterId ?: linkedCharacter?.id
+                },
                 size = 42.dp
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(authorName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("@${account.username}", color = AccountProfileMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("@$authorUsername", color = AccountProfileMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (isReply && !parentUsername.isNullOrBlank()) {
@@ -1159,6 +1228,10 @@ private fun AccountProfilePostRow(
                 }
                 Text((displayPost?.likeCount ?: post.likeCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
             }
+            PostBookmarkButton(
+                postId = viewedPostId,
+                accountId = activeAccountId.orEmpty()
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Visibility, contentDescription = "Views", tint = AccountProfileMuted, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
