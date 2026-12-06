@@ -11,9 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -137,10 +137,12 @@ fun PostDetailScreen(
         postRepository.mediaUriForPost(post?.mediaReferenceId)
     }.collectAsStateWithLifecycle(initialValue = null)
 
+    // The parent Scaffold already accounts for the status and navigation bars.
+    // IME padding belongs here so the composer remains above the keyboard.
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .imePadding()
             .background(Color.Black)
     ) {
         Row(
@@ -286,13 +288,18 @@ fun PostDetailScreen(
                                 Text(it, color = PostDetailBlue, style = MaterialTheme.typography.bodySmall)
                             }
                             HorizontalDivider(color = PostDetailDivider)
-                            Text("Replies", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 14.dp))
+                            Text(
+                                "Replies",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                            )
                         }
                     }
                     items(comments, key = { it.post.id }) { comment ->
                         val commentName = comment.authorCharacter?.displayName
                             ?: comment.author?.displayName ?: "Unknown account"
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF263238)), contentAlignment = Alignment.Center) {
                                     Text(commentName.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
@@ -320,7 +327,7 @@ fun PostDetailScreen(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedTextField(
@@ -358,7 +365,6 @@ fun PostDetailScreen(
         }
     }
 }
-
 
 @Composable
 private fun PostNestedReplies(
