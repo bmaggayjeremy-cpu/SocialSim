@@ -1,6 +1,3 @@
-// Part 1 of 2
-// File: app/src/main/java/com/socialsim/app/ui/screens/HomeScreen.kt
-
 package com.socialsim.app.ui.screens
 
 import android.graphics.BitmapFactory
@@ -81,7 +78,6 @@ import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.model.FeedPost
 import com.socialsim.app.data.repository.ActiveIdentityStore
-import com.socialsim.app.data.repository.FeedComment
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.PostRepository
@@ -622,266 +618,340 @@ fun HomeScreen(
         }
     }
 }
+@Composable
+private fun FeedPostCard(
+    feedPost: FeedPost,
+    postRepository: PostRepository,
+    postViewStore: PostViewStore,
+    postInteractionDao: com.socialsim.app.data.dao.PostInteractionDao,
+    selectedAccountId: String,
+    selectedCharacterId: String?,
+    followingIds: Set<String>,
+    onOpenProfile: (String) -> Unit,
+    onOpenPost: (String) -> Unit,
+    onReply: () -> Unit
+) {
+    val post = feedPost.post
 
-// Part 2 of 2
-// File: app/src/main/java/com/socialsim/app/ui/screens/HomeScreen.kt
+    val displayName = feedPost.authorCharacter?.displayName
+        ?: feedPost.author?.displayName
+        ?: "Unknown account"
 
-                 originalPostId = post.id,
-                 accountId = selectedAccountId
-             ) != null
-         }
-     }
+    val username = feedPost.authorCharacter?.username
+        ?: feedPost.author?.username
+        ?: "unknown"
 
-     Column(
-         modifier = Modifier
-             .fillMaxWidth()
-             .clickable {
-                 onOpenPost(post.id)
-             }
-             .padding(
-                 horizontal = 16.dp,
-                 vertical = 6.dp
-             ),
-         verticalArrangement = Arrangement.spacedBy(5.dp)
-     ) {
-         Row(
-             modifier = Modifier.fillMaxWidth(),
-             verticalAlignment = Alignment.CenterVertically
-         ) {
-             Box(
-                 modifier = Modifier.clickable(
-                     enabled = !authorAccountId.isNullOrBlank()
-                 ) {
-                     authorAccountId
-                         ?.takeIf { it.isNotBlank() }
-                         ?.let(onOpenProfile)
-                 }
-             ) {
-                 SocialAvatar(
-                     displayName = displayName,
-                     accountId = authorAccountId,
-                     characterId = authorCharacterId,
-                     size = 46.dp
-                 )
-             }
+    val authorAccountId = feedPost.author?.id
+    val authorCharacterId = feedPost.authorCharacter?.id
 
-             Spacer(Modifier.width(10.dp))
+    val likedFlow = remember(post.id, selectedAccountId) {
+        if (selectedAccountId.isBlank()) {
+            flowOf(false)
+        } else {
+            postRepository.isLiked(post.id, selectedAccountId)
+        }
+    }
 
-             Column(
-                 modifier = Modifier
-                     .weight(1f)
-                     .clickable(
-                         enabled = !authorAccountId.isNullOrBlank()
-                     ) {
-                         authorAccountId
-                             ?.takeIf { it.isNotBlank() }
-                             ?.let(onOpenProfile)
-                     },
-                 verticalArrangement = Arrangement.spacedBy(2.dp)
-             ) {
-                 Text(
-                     displayName,
-                     style = MaterialTheme.typography.titleSmall,
-                     color = MaterialTheme.colorScheme.onSurface
-                 )
+    val isLiked by likedFlow.collectAsStateWithLifecycle(
+        initialValue = false
+    )
 
-                 Text(
-                     "@$username · ${formatRelativePostDate(post.createdAt)}",
-                     style = MaterialTheme.typography.bodySmall,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                 )
-             }
-         }
+    val viewCount by remember(post.id) {
+        postViewStore.observeViewCount(post.id)
+    }.collectAsStateWithLifecycle(initialValue = 0)
 
-         if (post.content.isNotBlank()) {
-             Text(
-                 post.content,
-                 style = MaterialTheme.typography.bodyLarge,
-                 color = MaterialTheme.colorScheme.onSurface
-             )
-         }
+    var isReposted by remember(
+        post.id,
+        selectedAccountId
+    ) {
+        mutableStateOf(false)
+    }
 
-         if (!mediaUri.isNullOrBlank()) {
-             if (isVideo) {
-                 VideoPostPlayer(videoPath = mediaUri!!)
-             } else if (mediaBitmap != null) {
-                 Image(
-                     bitmap = mediaBitmap.asImageBitmap(),
-                     contentDescription = "Photo attached to post",
-                     modifier = Modifier
-                         .fillMaxWidth()
-                         .heightIn(max = 420.dp)
-                         .clip(RoundedCornerShape(14.dp)),
-                     contentScale = ContentScale.Fit
-                 )
-             } else {
-                 Text(
-                     "This photo could not be displayed.",
-                     style = MaterialTheme.typography.bodySmall,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                 )
-             }
-         }
+    val mediaUri by remember(post.mediaReferenceId) {
+        postRepository.mediaUriForPost(post.mediaReferenceId)
+    }.collectAsStateWithLifecycle(initialValue = null)
 
-         Row(
-             modifier = Modifier.fillMaxWidth(),
-             horizontalArrangement = Arrangement.SpaceBetween,
-             verticalAlignment = Alignment.CenterVertically
-         ) {
-             Row(verticalAlignment = Alignment.CenterVertically) {
-                 IconButton(
-                     onClick = onReply
-                 ) {
-                     Icon(
-                         Icons.Default.ChatBubbleOutline,
-                         contentDescription = "Reply",
-                         tint = HomeMutedColor
-                     )
-                 }
+    val isVideo = remember(mediaUri, post.postType) {
+        post.postType.equals("VIDEO", true) ||
+            mediaUri?.let(::isVideoFile) == true
+    }
 
-                 Text(
-                     post.replyCount.toString(),
-                     style = MaterialTheme.typography.labelSmall,
-                     color = HomeMutedColor
-                 )
-             }
+    val mediaBitmap = remember(mediaUri, isVideo) {
+        if (isVideo) {
+            null
+        } else {
+            mediaUri?.let { path ->
+                BitmapFactory.decodeFile(path)
+            }
+        }
+    }
 
-             Row(verticalAlignment = Alignment.CenterVertically) {
-                 IconButton(
-                     enabled = selectedAccountId.isNotBlank() && !isReposted,
-                     onClick = {
-                         scope.launch {
-                             try {
-                                 val created = postRepository.repost(
-                                     postId = post.id,
-                                     accountId = selectedAccountId,
-                                     characterId = selectedCharacterId
-                                 )
+    val scope = rememberCoroutineScope()
 
-                                 if (created) {
-                                     isReposted = true
-                                 }
+    var statusMessage by remember(post.id) {
+        mutableStateOf<String?>(null)
+    }
 
-                                 statusMessage = if (created) {
-                                     "Reposted"
-                                 } else {
-                                     "Already reposted"
-                                 }
+    LaunchedEffect(post.id, selectedAccountId) {
+        isReposted = if (selectedAccountId.isBlank()) {
+            false
+        } else {
+            postInteractionDao.getRepost(
+                originalPostId = post.id,
+                accountId = selectedAccountId
+            ) != null
+        }
+    }
 
-                             } catch (exception: Exception) {
-                                 statusMessage =
-                                     exception.message ?: "Unable to repost."
-                             }
-                         }
-                     }
-                 ) {
-                     Icon(
-                         Icons.Default.Repeat,
-                         contentDescription = "Repost",
-                         tint = if (isReposted) {
-                             HomeRepostedColor
-                         } else {
-                             HomeMutedColor
-                         }
-                     )
-                 }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                onOpenPost(post.id)
+            }
+            .padding(
+                horizontal = 16.dp,
+                vertical = 6.dp
+            ),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.clickable(
+                    enabled = !authorAccountId.isNullOrBlank()
+                ) {
+                    authorAccountId
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let(onOpenProfile)
+                }
+            ) {
+                SocialAvatar(
+                    displayName = displayName,
+                    accountId = authorAccountId,
+                    characterId = authorCharacterId,
+                    size = 46.dp
+                )
+            }
 
-                 Text(
-                     post.repostCount.toString(),
-                     style = MaterialTheme.typography.labelSmall,
-                     color = HomeMutedColor
-                 )
-             }
+            Spacer(Modifier.width(10.dp))
 
-             Row(verticalAlignment = Alignment.CenterVertically) {
-                 IconButton(
-                     enabled = selectedAccountId.isNotBlank(),
-                     onClick = {
-                         scope.launch {
-                             try {
-                                 postRepository.toggleLike(
-                                     post.id,
-                                     selectedAccountId
-                                 )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        enabled = !authorAccountId.isNullOrBlank()
+                    ) {
+                        authorAccountId
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let(onOpenProfile)
+                    },
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
 
-                                 statusMessage = null
+                Text(
+                    "@$username · ${formatRelativePostDate(post.createdAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
-                             } catch (exception: Exception) {
-                                 statusMessage =
-                                     exception.message ?: "Unable to update like."
-                             }
-                         }
-                     }
-                 ) {
-                     Icon(
-                         if (isLiked) {
-                             Icons.Default.Favorite
-                         } else {
-                             Icons.Default.FavoriteBorder
-                         },
-                         contentDescription = "Like",
-                         tint = if (isLiked) {
-                             HomeLikedColor
-                         } else {
-                             HomeMutedColor
-                         }
-                     )
-                 }
+        if (post.content.isNotBlank()) {
+            Text(
+                post.content,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
 
-                 Text(
-                     post.likeCount.toString(),
-                     style = MaterialTheme.typography.labelSmall,
-                     color = HomeMutedColor
-                 )
-             }
+        if (!mediaUri.isNullOrBlank()) {
+            if (isVideo) {
+                VideoPostPlayer(videoPath = mediaUri!!)
+            } else if (mediaBitmap != null) {
+                Image(
+                    bitmap = mediaBitmap.asImageBitmap(),
+                    contentDescription = "Photo attached to post",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Text(
+                    "This photo could not be displayed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
-             PostBookmarkButton(
-                 postId = post.id,
-                 accountId = selectedAccountId
-             )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onReply
+                ) {
+                    Icon(
+                        Icons.Default.ChatBubbleOutline,
+                        contentDescription = "Reply",
+                        tint = HomeMutedColor
+                    )
+                }
 
-             Row(verticalAlignment = Alignment.CenterVertically) {
-                 Icon(
-                     Icons.Default.Visibility,
-                     contentDescription = "Views",
-                     tint = HomeMutedColor,
-                     modifier = Modifier.size(18.dp)
-                 )
+                Text(
+                    post.replyCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
+            }
 
-                 Spacer(Modifier.width(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = selectedAccountId.isNotBlank() && !isReposted,
+                    onClick = {
+                        scope.launch {
+                            try {
+                                val created = postRepository.repost(
+                                    postId = post.id,
+                                    accountId = selectedAccountId,
+                                    characterId = selectedCharacterId
+                                )
 
-                 Text(
-                     viewCount.toString(),
-                     style = MaterialTheme.typography.labelSmall,
-                     color = HomeMutedColor
-                 )
-             }
-         }
+                                if (created) {
+                                    isReposted = true
+                                }
 
-         TimelineReplyPreview(
-             parentPostId = post.id,
-             parentHandle = username,
-             postRepository = postRepository,
-             followingIds = followingIds,
-             onOpenThread = { onOpenPost(post.id) }
-         )
+                                statusMessage = if (created) {
+                                    "Reposted"
+                                } else {
+                                    "Already reposted"
+                                }
 
-         statusMessage?.let {
-             Text(
-                 it,
-                 color = MaterialTheme.colorScheme.error,
-                 style = MaterialTheme.typography.bodySmall
-             )
-         }
+                            } catch (exception: Exception) {
+                                statusMessage =
+                                    exception.message ?: "Unable to repost."
+                            }
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Default.Repeat,
+                        contentDescription = "Repost",
+                        tint = if (isReposted) {
+                            HomeRepostedColor
+                        } else {
+                            HomeMutedColor
+                        }
+                    )
+                }
 
-     }
+                Text(
+                    post.repostCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
+            }
 
-     HorizontalDivider(
-         thickness = 1.dp,
-         color = MaterialTheme.colorScheme.outlineVariant
-     )
- }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = selectedAccountId.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            try {
+                                postRepository.toggleLike(
+                                    post.id,
+                                    selectedAccountId
+                                )
 
+                                statusMessage = null
+
+                            } catch (exception: Exception) {
+                                statusMessage =
+                                    exception.message ?: "Unable to update like."
+                            }
+                        }
+                    }
+                ) {
+                    Icon(
+                        if (isLiked) {
+                            Icons.Default.Favorite
+                        } else {
+                            Icons.Default.FavoriteBorder
+                        },
+                        contentDescription = "Like",
+                        tint = if (isLiked) {
+                            HomeLikedColor
+                        } else {
+                            HomeMutedColor
+                        }
+                    )
+                }
+
+                Text(
+                    post.likeCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
+            }
+
+            PostBookmarkButton(
+                postId = post.id,
+                accountId = selectedAccountId
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Visibility,
+                    contentDescription = "Views",
+                    tint = HomeMutedColor,
+                    modifier = Modifier.size(18.dp)
+                )
+
+                Spacer(Modifier.width(4.dp))
+
+                Text(
+                    viewCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HomeMutedColor
+                )
+            }
+        }
+
+        TimelineReplyPreview(
+            parentPostId = post.id,
+            parentHandle = username,
+            postRepository = postRepository,
+            followingIds = followingIds,
+            onOpenThread = { onOpenPost(post.id) }
+        )
+
+        statusMessage?.let {
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+    }
+
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant
+    )
+}
  @Composable
  private fun ReplyComposerScreen(
      parent: FeedPost,
@@ -1224,12 +1294,13 @@ fun HomeScreen(
 
      val visibleReplies = remember(replies, followingIds) {
          replies.filter { reply ->
-             val replyAuthorId = reply.author?.id
-
-             // Only show replies from accounts the active identity follows,
-             // unless the reply has received likes.
-             replyAuthorId in followingIds ||
-                 reply.post.likeCount > 0
+             // Keep each reply attached to the parent whose preview is being rendered.
+             // The active identity sees it only when following its author or when liked.
+             reply.post.parentPostId == parentPostId &&
+                 (
+                     reply.author?.id?.let { it in followingIds } == true ||
+                         reply.post.likeCount > 0
+                 )
          }.filter { reply ->
              // Do not show empty reply records as nested preview cards.
              reply.post.content.isNotBlank() ||
