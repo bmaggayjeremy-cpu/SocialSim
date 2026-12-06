@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ai.autonomy
 
 import androidx.room.withTransaction
@@ -5,6 +6,7 @@ import com.socialsim.app.ai.memory.CharacterMemoryManager
 import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.prompt.CharacterPromptBuilder
 import com.socialsim.app.ai.prompt.CharacterPromptMessage
+import com.socialsim.app.ai.runtime.LlamaGenerationPriority
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.DirectMessageEntity
@@ -13,6 +15,7 @@ import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.MemoryRepository
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 class DirectMessageAIReplyEngine(
@@ -24,8 +27,9 @@ class DirectMessageAIReplyEngine(
 
     companion object {
         private const val MAX_RECENT_MESSAGES = 8
-        private const val MAX_GENERATION_TOKENS = 192
+        private const val MAX_GENERATION_TOKENS = 112
         private const val MODEL_CONTEXT_SIZE = 2048
+        private const val GENERATION_TIMEOUT_MILLIS = 55_000L
         private const val MAX_REPLY_LENGTH = 2000
 
         /*
@@ -468,14 +472,25 @@ class DirectMessageAIReplyEngine(
 
         val generated = try {
 
-            modelSwapper.generate(
-                role = role,
-                prompt = prompt,
-                maxTokens = MAX_GENERATION_TOKENS,
-                contextSize = MODEL_CONTEXT_SIZE
-            ).getOrElse {
-                return false
-            }
+            /*
+             * DM generation bypasses this swapper instance's normal FIFO
+             * queue and enters the process-wide priority admission gate.
+             * This lets a human message move ahead of queued autonomy work
+             * without ever bypassing the shared native model mutex.
+             *
+             * The timeout bounds the coroutine's wait. It cannot forcibly
+             * terminate a synchronous llama.cpp native call already running;
+             * that call must return before the shared native lock is released.
+             */
+            withTimeoutOrNull(GENERATION_TIMEOUT_MILLIS) {
+                modelSwapper.generate(
+                    role = role,
+                    prompt = prompt,
+                    maxTokens = MAX_GENERATION_TOKENS,
+                    contextSize = MODEL_CONTEXT_SIZE,
+                    priority = LlamaGenerationPriority.DIRECT_MESSAGE
+                ).getOrNull()
+            } ?: return false
 
         } finally {
 
