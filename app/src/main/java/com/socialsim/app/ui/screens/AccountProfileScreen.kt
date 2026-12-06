@@ -1016,7 +1016,7 @@ private fun AccountProfilePostRow(
         }.collectAsStateWithLifecycle(initialValue = false)
     }
     val activeReposts by if (activeAccountId.isNullOrBlank()) {
-        remember(post.id) { flowOf(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
+        remember(post.id) { flowOf<List<PostEntity>>(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
     } else {
         remember(postRepository, activeAccountId) {
             postRepository.repostsForAccount(activeAccountId)
