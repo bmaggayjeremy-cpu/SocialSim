@@ -14,6 +14,8 @@ import com.socialsim.app.data.entity.DirectMessageEntity
 import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.entity.PostLikeEntity
 import com.socialsim.app.data.repository.MemoryRepository
+import com.socialsim.app.data.repository.RelationshipMetrics
+import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.SocialSimulationRepository
 import kotlinx.coroutines.flow.first
@@ -24,7 +26,8 @@ import kotlin.math.min
 
 class AutonomousAIActionEngine(
     private val database: AppDatabase,
-    private val modelSwapper: LlamaModelSwapper
+    private val modelSwapper: LlamaModelSwapper,
+    private val relationshipMetricsStore: RelationshipMetricsStore? = null
 ) {
 
     companion object {
@@ -39,6 +42,8 @@ class AutonomousAIActionEngine(
         private const val MAX_PROFILE_MEMORIES = 8
         private const val MAX_GENERATION_TOKENS = 320
         private const val MODEL_CONTEXT_SIZE = 2048
+        private const val LONELINESS_ACTIVITY_WINDOW_MILLIS =
+            7L * 24L * 60L * 60L * 1000L
     }
 
     data class AutonomousActionResult(
@@ -57,6 +62,14 @@ class AutonomousAIActionEngine(
         val rivalry: Double,
         val conflict: Double,
         val isObsessionSignal: Boolean = false
+    )
+
+    private data class DirectedMetricsSignal(
+        val targetKey: String,
+        val targetName: String,
+        val metrics: RelationshipMetrics,
+        val lonelinessScore: Int,
+        val lonelinessTriggeredNow: Boolean
     )
 
     private data class ScoredPost(
@@ -183,6 +196,12 @@ class AutonomousAIActionEngine(
         val relationshipSignals =
             loadRelationshipSignals(character)
 
+        val directedMetricsSignals =
+            loadDirectedMetricsSignals(
+                character = character,
+                ownAccount = account
+            )
+
         val candidatePosts =
             selectPersonalizedPosts(
                 character = character,
@@ -203,6 +222,7 @@ class AutonomousAIActionEngine(
                 character = character,
                 profileWeights = profileWeights,
                 relationships = relationshipSignals,
+                directedMetricsSignals = directedMetricsSignals,
                 candidatePosts = candidatePosts,
                 candidateAccounts = candidateAccounts
             )
@@ -453,6 +473,165 @@ class AutonomousAIActionEngine(
 
         return result
     }
+
+    /**
+     * Reads directed character -> account/character metrics from DataStore.
+     *
+     * The loneliness score is intentionally simple and explainable:
+     * start at 100, subtract 10 for each recent DM and 5 for each
+     * recent post/comment involving either side of the pair, then clamp.
+     * The scan uses existing Room v4 DAOs only; it adds no schema objects.
+     */
+    private suspend fun loadDirectedMetricsSignals(
+        character: CharacterEntity,
+        ownAccount: AccountEntity
+    ): List<DirectedMetricsSignal> {
+        val store = relationshipMetricsStore ?: return emptyList()
+
+        val fromKey = "character:${character.id}"
+        val now = System.currentTimeMillis()
+        val windowStart = now - LONELINESS_ACTIVITY_WINDOW_MILLIS
+
+        val accounts = accountDao.getAll().first()
+            .filter {
+                it.isActive &&
+                    it.id != ownAccount.id &&
+                    !it.accountType.equals("AI", ignoreCase = true)
+            }
+
+        val characters = characterDao.getAll().first()
+            .filter { it.isActive && it.id != character.id }
+
+        val conversations = conversationDao.getAll().first()
+        val timeline = postDao.getTimeline().first()
+            .asSequence()
+            .filter { !it.isDeleted && it.createdAt >= windowStart }
+            .take(MAX_TIMELINE_SCAN)
+            .toList()
+
+        val result = mutableListOf<DirectedMetricsSignal>()
+
+        suspend fun addTarget(
+            targetKey: String,
+            targetName: String,
+            targetAccountId: String?
+        ) {
+            var dmCount = 0
+
+            if (!targetAccountId.isNullOrBlank()) {
+                for (conversation in conversations) {
+                    if (!conversation.conversationType.equals("DIRECT", true)) {
+                        continue
+                    }
+
+                    val participants =
+                        participantDao.getParticipants(conversation.id).first()
+
+                    val participantIds = participants.map { it.accountId }.toSet()
+                    if (
+                        ownAccount.id !in participantIds ||
+                        targetAccountId !in participantIds
+                    ) {
+                        continue
+                    }
+
+                    dmCount += messageDao.getMessages(conversation.id)
+                        .first()
+                        .count { message ->
+                            !message.isDeleted &&
+                                message.sentAt >= windowStart &&
+                                (
+                                    message.senderAccountId == ownAccount.id ||
+                                        message.senderAccountId == targetAccountId
+                                )
+                        }
+                }
+            }
+
+            val pairAccountIds = buildSet {
+                add(ownAccount.id)
+                if (!targetAccountId.isNullOrBlank()) add(targetAccountId)
+            }
+
+            val authoredPairPosts = timeline.filter {
+                it.authorAccountId in pairAccountIds
+            }
+            val authoredPairPostIds = authoredPairPosts.map { it.id }.toSet()
+
+            // Count posts by either side, plus comments/replies on either side's posts.
+            val postInteractionCount = timeline.count { post ->
+                post.authorAccountId in pairAccountIds ||
+                    (!post.parentPostId.isNullOrBlank() &&
+                        post.parentPostId in authoredPairPostIds)
+            }
+
+            val lonelinessScore =
+                (100 - dmCount * 10 - postInteractionCount * 5)
+                    .coerceIn(0, 100)
+
+            var metrics = store.get(fromKey, targetKey)
+            val triggered = store.evaluateLonelinessTrigger(
+                fromId = fromKey,
+                toId = targetKey,
+                lonelinessScore = lonelinessScore,
+                now = now
+            )
+            if (triggered) {
+                metrics = store.get(fromKey, targetKey)
+            }
+
+            val targetIsConfigured =
+                metrics.affinity != 0 ||
+                    metrics.trust != 0 ||
+                    metrics.respect != 0 ||
+                    metrics.bondStrength != 0 ||
+                    metrics.intimacy != 0 ||
+                    metrics.passion != 0 ||
+                    metrics.rivalry != 0 ||
+                    metrics.resentment != 0 ||
+                    metrics.obsession != 0 ||
+                    metrics.obsessionEnabled ||
+                    metrics.lonelinessTriggerEnabled
+
+            if (
+                targetIsConfigured &&
+                (
+                    metrics.obsessionEnabled ||
+                        metrics.obsession > 0 ||
+                        metrics.affinity > 100 ||
+                        triggered
+                )
+            ) {
+                result += DirectedMetricsSignal(
+                    targetKey = targetKey,
+                    targetName = targetName,
+                    metrics = metrics,
+                    lonelinessScore = lonelinessScore,
+                    lonelinessTriggeredNow = triggered
+                )
+            }
+        }
+
+        for (target in accounts) {
+            addTarget(
+                targetKey = "account:${target.id}",
+                targetName = target.displayName.ifBlank { target.username },
+                targetAccountId = target.id
+            )
+        }
+
+        for (target in characters) {
+            val targetLink = linkDao.getByCharacterId(target.id)
+            addTarget(
+                targetKey = "character:${target.id}",
+                targetName = target.displayName,
+                targetAccountId = targetLink?.accountId
+            )
+        }
+
+        return result
+    }
+
 
     private fun relationshipScore(
         signal: RelationshipSignal?
@@ -719,6 +898,7 @@ class AutonomousAIActionEngine(
         character: CharacterEntity,
         profileWeights: CharacterProfileWeights,
         relationships: Map<String, RelationshipSignal>,
+        directedMetricsSignals: List<DirectedMetricsSignal>,
         candidatePosts: List<ScoredPost>,
         candidateAccounts: List<ScoredAccount>
     ): String {
@@ -760,6 +940,36 @@ class AutonomousAIActionEngine(
                 .forEach {
                     appendLine("OBSESSION SIGNAL: ${it.displayName} is a possible obsession target for this character. Consider fast replies, follow-up DMs, or indirect posts only when natural.")
                 }
+
+            appendLine()
+            appendLine("DIRECTED ACCOUNT / CHARACTER METRICS:")
+            appendLine("The keys below use the exact Relationship Engine IDs. These describe this character's feelings toward that target only.")
+            if (directedMetricsSignals.isEmpty()) {
+                appendLine("No active DataStore obsession settings are configured for this character.")
+            } else {
+                directedMetricsSignals.forEach { signal ->
+                    val metrics = signal.metrics
+                    appendLine(
+                        "- TARGET_KEY=${signal.targetKey}; TARGET=${signal.targetName}; " +
+                            "AFFINITY=${metrics.affinity}; TRUST=${metrics.trust}; " +
+                            "RESPECT=${metrics.respect}; BOND=${metrics.bondStrength}; " +
+                            "INTIMACY=${metrics.intimacy}; PASSION=${metrics.passion}; " +
+                            "RIVALRY=${metrics.rivalry}; RESENTMENT=${metrics.resentment}; " +
+                            "OBSESSION=${metrics.obsession}; ENABLED=${metrics.obsessionEnabled}; " +
+                            "LONELINESS_SCORE=${signal.lonelinessScore}"
+                    )
+                    if (signal.lonelinessTriggeredNow) {
+                        appendLine("A rare loneliness trigger just enabled Obsession for ${signal.targetName}.")
+                    }
+                    if (metrics.obsessionEnabled || metrics.obsession > 0 || metrics.affinity > 100) {
+                        appendLine(
+                            "OBSESSION TARGET: ${signal.targetName} (${signal.targetKey}). " +
+                                "When natural, prioritize this target for quick replies, follow-up messages, " +
+                                "or indirect posts. Do not force unrelated actions."
+                        )
+                    }
+                }
+            }
 
             appendLine()
             appendLine("PERSONALIZED POST CANDIDATES:")
@@ -887,6 +1097,8 @@ class AutonomousAIActionEngine(
             appendLine("- When a relationship is marked by an obsession signal, the character may prioritize that target, reply quickly, send a second or third follow-up DM when ignored, or make a vague post/subtweet about them.")
             appendLine("- Keep these behaviors tied to the target and the character's established personality. Do not force obsession into unrelated interactions.")
             appendLine("- Obsession is a fictional relationship dynamic; do not imply that the target has consented to romance.")
+            appendLine("- Directed Relationship Engine settings apply only from the source character to the exact account:<id> or character:<id> target key.")
+            appendLine("- A high loneliness score means little recent DM/post interaction in the last seven days; it is a story signal, not a claim about a real person.")
             appendLine()
             appendLine("UNFILTERED CHARACTER TRAITS:")
             appendLine("Use every raw positive and negative trait below as authored. Do not discard, sanitize, average away, or replace unusual traits with generic personality labels.")
