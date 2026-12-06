@@ -11,6 +11,7 @@ import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
+import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -95,6 +96,9 @@ class AutonomyWorker(
 
         val typingStore =
             DirectMessageTypingStore(context)
+
+        val relationshipMetricsStore =
+            RelationshipMetricsStore(context)
 
         var modelSwapper: LlamaModelSwapper? = null
 
@@ -253,7 +257,9 @@ class AutonomyWorker(
             val actionEngine =
                 AutonomousAIActionEngine(
                     database = database,
-                    modelSwapper = modelSwapper
+                    modelSwapper = modelSwapper,
+                    relationshipMetricsStore =
+                        relationshipMetricsStore
                 )
 
             val dmReplyEngine =
