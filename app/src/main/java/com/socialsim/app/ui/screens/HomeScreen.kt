@@ -1,3 +1,6 @@
+// Part 1 of 2
+// File: app/src/main/java/com/socialsim/app/ui/screens/HomeScreen.kt
+
 package com.socialsim.app.ui.screens
 
 import android.graphics.BitmapFactory
@@ -399,9 +402,22 @@ fun HomeScreen(
         followingIds,
         selectedFeedTab
     ) {
-        // publicTimeline already returns root posts only; keep child replies
-        // inside their parent thread so they are never duplicated as cards.
-        val rootPosts = feedPosts.filter { it.post.parentPostId == null }
+        // Only genuine root posts belong in the standalone Home timeline.
+        // Replies and reply records must stay inside their parent thread.
+        // Empty records without media are also excluded so they cannot
+        // appear as blank cards.
+        val rootPosts = feedPosts.filter { feedPost ->
+            val post = feedPost.post
+
+            post.parentPostId == null &&
+                !post.postType.equals("COMMENT", ignoreCase = true) &&
+                !post.postType.equals("REPLY", ignoreCase = true) &&
+                (
+                    post.content.isNotBlank() ||
+                        !post.mediaReferenceId.isNullOrBlank()
+                    )
+        }
+
         if (selectedFeedTab == 0) {
             rootPosts
         } else {
@@ -606,6 +622,9 @@ fun HomeScreen(
     }
 }
 
+// Part 2 of 2
+// File: app/src/main/java/com/socialsim/app/ui/screens/HomeScreen.kt
+
 @Composable
 private fun FeedPostCard(
     feedPost: FeedPost,
@@ -614,11 +633,26 @@ private fun FeedPostCard(
     postInteractionDao: com.socialsim.app.data.dao.PostInteractionDao,
     selectedAccountId: String,
     selectedCharacterId: String?,
+    followingIds: Set<String>,
     onOpenProfile: (String) -> Unit,
     onOpenPost: (String) -> Unit,
     onReply: () -> Unit
 ) {
     val post = feedPost.post
+
+    // Defensive guard: reply records must never become standalone cards.
+    // Also suppress empty root records that have no attached media.
+    if (
+        post.parentPostId != null ||
+        post.postType.equals("COMMENT", ignoreCase = true) ||
+        post.postType.equals("REPLY", ignoreCase = true) ||
+        (
+            post.content.isBlank() &&
+                post.mediaReferenceId.isNullOrBlank()
+            )
+    ) {
+        return
+    }
 
     val displayName = feedPost.authorCharacter?.displayName
         ?: feedPost.author?.displayName
@@ -920,6 +954,7 @@ private fun FeedPostCard(
             parentPostId = post.id,
             parentHandle = username,
             postRepository = postRepository,
+            followingIds = followingIds,
             onOpenThread = { onOpenPost(post.id) }
         )
 
@@ -1273,19 +1308,35 @@ private fun TimelineReplyPreview(
     parentPostId: String,
     parentHandle: String,
     postRepository: PostRepository,
+    followingIds: Set<String>,
     onOpenThread: () -> Unit
 ) {
     val replies by postRepository.commentsForPost(parentPostId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    if (replies.isEmpty()) return
+    val visibleReplies = remember(replies, followingIds) {
+        replies.filter { reply ->
+            val replyAuthorId = reply.author?.id
+
+            // Only show replies from accounts the active identity follows,
+            // unless the reply has received likes.
+            replyAuthorId in followingIds ||
+                reply.post.likeCount > 0
+        }.filter { reply ->
+            // Do not show empty reply records as nested preview cards.
+            reply.post.content.isNotBlank() ||
+                !reply.post.mediaReferenceId.isNullOrBlank()
+        }
+    }
+
+    if (visibleReplies.isEmpty()) return
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 54.dp, top = 3.dp, end = 2.dp)
     ) {
-        replies.take(2).forEach { reply ->
+        visibleReplies.take(2).forEach { reply ->
             val replyName = reply.authorCharacter?.displayName
                 ?: reply.author?.displayName
                 ?: "Unknown account"
@@ -1323,9 +1374,9 @@ private fun TimelineReplyPreview(
             )
         }
 
-        if (replies.size > 2) {
+        if (visibleReplies.size > 2) {
             TextButton(onClick = onOpenThread) {
-                Text("View all ${replies.size} replies")
+                Text("View all ${visibleReplies.size} replies")
             }
         }
     }
@@ -1339,4 +1390,4 @@ private fun formatRelativePostDate(
         System.currentTimeMillis(),
         DateUtils.MINUTE_IN_MILLIS
     ).toString()
-}  
+}
