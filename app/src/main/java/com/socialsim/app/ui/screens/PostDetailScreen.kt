@@ -90,16 +90,28 @@ fun PostDetailScreen(
     onOpenPost: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val database = remember(context) { AppDatabase.getDatabase(context.applicationContext) }
-    val mediaRepository = remember(context, database, postMediaRepository) {
-        postMediaRepository ?: PostMediaRepository(context.applicationContext, database)
+    val database = remember(context) {
+        AppDatabase.getDatabase(context.applicationContext)
     }
-    val viewStore = remember(context) { PostViewStore(context.applicationContext) }
-    var currentPostId by remember(postId) { mutableStateOf(postId) }
-    val internalThreadStack = remember(postId) { mutableStateListOf<String>() }
+    val mediaRepository = remember(context, database, postMediaRepository) {
+        postMediaRepository
+            ?: PostMediaRepository(context.applicationContext, database)
+    }
+    val viewStore = remember(context) {
+        PostViewStore(context.applicationContext)
+    }
+
+    var currentPostId by remember(postId) {
+        mutableStateOf(postId)
+    }
+
+    val internalThreadStack = remember(postId) {
+        mutableStateListOf<String>()
+    }
 
     fun openThread(targetPostId: String) {
         if (targetPostId.isBlank()) return
+
         if (onOpenPost != null) {
             onOpenPost(targetPostId)
         } else {
@@ -110,39 +122,78 @@ fun PostDetailScreen(
 
     fun handleBack() {
         if (onOpenPost == null && internalThreadStack.isNotEmpty()) {
-            currentPostId = internalThreadStack.removeAt(internalThreadStack.lastIndex)
+            currentPostId = internalThreadStack.removeAt(
+                internalThreadStack.lastIndex
+            )
         } else {
             onBack()
         }
     }
 
-    BackHandler(enabled = onOpenPost == null && internalThreadStack.isNotEmpty()) {
+    BackHandler(
+        enabled = onOpenPost == null &&
+            internalThreadStack.isNotEmpty()
+    ) {
         handleBack()
     }
+
     val scope = rememberCoroutineScope()
+
     val activeAccountId by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
 
-    var post by remember(currentPostId) { mutableStateOf<PostEntity?>(null) }
-    var author by remember(currentPostId) { mutableStateOf<AccountEntity?>(null) }
-    var authorCharacter by remember(currentPostId) { mutableStateOf<CharacterEntity?>(null) }
-    var activeCharacterId by remember(activeAccountId) { mutableStateOf<String?>(null) }
-    var replyText by remember(currentPostId) { mutableStateOf("") }
-    var selectedMediaUri by remember(currentPostId) { mutableStateOf<Uri?>(null) }
-    var statusMessage by remember(currentPostId) { mutableStateOf<String?>(null) }
-    var isSending by remember(currentPostId) { mutableStateOf(false) }
+    var post by remember(currentPostId) {
+        mutableStateOf<PostEntity?>(null)
+    }
+
+    var author by remember(currentPostId) {
+        mutableStateOf<AccountEntity?>(null)
+    }
+
+    var authorCharacter by remember(currentPostId) {
+        mutableStateOf<CharacterEntity?>(null)
+    }
+
+    var activeCharacterId by remember(activeAccountId) {
+        mutableStateOf<String?>(null)
+    }
+
+    var replyText by remember(currentPostId) {
+        mutableStateOf("")
+    }
+
+    var selectedMediaUri by remember(currentPostId) {
+        mutableStateOf<Uri?>(null)
+    }
+
+    var statusMessage by remember(currentPostId) {
+        mutableStateOf<String?>(null)
+    }
+
+    var isSending by remember(currentPostId) {
+        mutableStateOf(false)
+    }
 
     val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         selectedMediaUri = uri
-        if (uri != null) statusMessage = null
+        if (uri != null) {
+            statusMessage = null
+        }
     }
 
     LaunchedEffect(currentPostId) {
-        post = database.postDao().getById(currentPostId)?.takeIf { !it.isDeleted }
+        post = database.postDao()
+            .getById(currentPostId)
+            ?.takeIf { !it.isDeleted }
+
         val current = post
-        author = current?.let { database.accountDao().getById(it.authorAccountId) }
+
+        author = current?.let {
+            database.accountDao().getById(it.authorAccountId)
+        }
+
         authorCharacter = current?.authorCharacterId?.let {
             database.characterDao().getById(it)
         }
@@ -150,15 +201,22 @@ fun PostDetailScreen(
 
     LaunchedEffect(activeAccountId) {
         activeCharacterId = null
-        val accountId = activeAccountId ?: return@LaunchedEffect
-        val link = database.characterAccountLinkDao().getByAccountId(accountId)
+
+        val accountId = activeAccountId
+            ?: return@LaunchedEffect
+
+        val link = database.characterAccountLinkDao()
+            .getByAccountId(accountId)
+
         activeCharacterId = link?.characterId?.takeIf {
             database.characterDao().getById(it)?.isActive == true
         }
     }
 
     LaunchedEffect(currentPostId, activeAccountId) {
-        val viewer = activeAccountId ?: return@LaunchedEffect
+        val viewer = activeAccountId
+            ?: return@LaunchedEffect
+
         try {
             viewStore.recordView(currentPostId, viewer)
         } catch (_: Exception) {
@@ -166,67 +224,148 @@ fun PostDetailScreen(
         }
     }
 
-    val comments by postRepository.commentsForPost(currentPostId)
+    val comments by postRepository
+        .commentsForPost(currentPostId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val viewCount by viewStore.observeViewCount(currentPostId)
+
+    val viewCount by viewStore
+        .observeViewCount(currentPostId)
         .collectAsStateWithLifecycle(initialValue = 0)
+
     val isLiked by if (activeAccountId.isNullOrBlank()) {
-        remember(currentPostId) { flowOf(false) }.collectAsStateWithLifecycle(initialValue = false)
+        remember(currentPostId) {
+            flowOf(false)
+        }.collectAsStateWithLifecycle(initialValue = false)
     } else {
-        remember(postId, activeAccountId) {
-            postRepository.isLiked(currentPostId, activeAccountId!!)
+        remember(currentPostId, activeAccountId) {
+            postRepository.isLiked(
+                currentPostId,
+                activeAccountId!!
+            )
         }.collectAsStateWithLifecycle(initialValue = false)
     }
+
     val accountReposts by if (activeAccountId.isNullOrBlank()) {
-        remember(currentPostId) { flowOf(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
+        remember(currentPostId) {
+            flowOf<List<PostEntity>>(emptyList())
+        }.collectAsStateWithLifecycle(initialValue = emptyList())
     } else {
         remember(postRepository, activeAccountId) {
             postRepository.repostsForAccount(activeAccountId!!)
         }.collectAsStateWithLifecycle(initialValue = emptyList())
     }
-    val isReposted = accountReposts.any { it.quotedPostId == postId }
-    val mediaUri by postRepository.mediaUriForPost(post?.mediaReferenceId)
+
+    val isReposted = accountReposts.any {
+        it.quotedPostId == currentPostId
+    }
+
+    val mediaUri by postRepository
+        .mediaUriForPost(post?.mediaReferenceId)
         .collectAsStateWithLifecycle(initialValue = null)
 
     Column(
-        modifier = Modifier.fillMaxSize().imePadding().background(Color.Black)
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .background(Color.Black)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { handleBack() }) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+            IconButton(
+                onClick = { handleBack() }
+            ) {
+                Icon(
+                    Icons.Default.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White
+                )
             }
-            Text("Post", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+            Text(
+                "Post",
+                color = Color.White,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
         }
+
         HorizontalDivider(color = PostDetailDivider)
 
         when {
             post == null -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("This post is unavailable.", color = Color.White)
+                Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "This post is unavailable.",
+                            color = Color.White
+                        )
+
                         Spacer(Modifier.height(10.dp))
-                        Button(onClick = { handleBack() }) { Text("Go back") }
+
+                        Button(
+                            onClick = { handleBack() }
+                        ) {
+                            Text("Go back")
+                        }
                     }
                 }
             }
+
             else -> {
                 val currentPost = post!!
-                val authorName = authorCharacter?.displayName ?: author?.displayName ?: "Unknown account"
-                val username = authorCharacter?.username ?: author?.username ?: "unknown"
-                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+
+                val authorName =
+                    authorCharacter?.displayName
+                        ?: author?.displayName
+                        ?: "Unknown account"
+
+                val username =
+                    authorCharacter?.username
+                        ?: author?.username
+                        ?: "unknown"
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                     item {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 AvatarCircle(authorName, 44)
+
                                 Spacer(Modifier.width(10.dp))
+
                                 Column {
-                                    Text(authorName, color = Color.White, fontWeight = FontWeight.Bold)
-                                    Text("@$username", color = PostDetailMuted, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        authorName,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+
+                                    Text(
+                                        "@$username",
+                                        color = PostDetailMuted,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                 }
                             }
+
                             if (currentPost.content.isNotBlank()) {
                                 Text(
                                     currentPost.content,
@@ -235,76 +374,201 @@ fun PostDetailScreen(
                                     modifier = Modifier.padding(top = 15.dp)
                                 )
                             }
+
                             if (!mediaUri.isNullOrBlank()) {
-                                PostMediaPreview(mediaUri!!, Modifier.fillMaxWidth().padding(top = 12.dp).height(260.dp))
+                                PostMediaPreview(
+                                    mediaUri!!,
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp)
+                                        .height(260.dp)
+                                )
                             }
+
                             Text(
-                                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(currentPost.createdAt)),
+                                DateFormat.getDateTimeInstance(
+                                    DateFormat.MEDIUM,
+                                    DateFormat.SHORT
+                                ).format(Date(currentPost.createdAt)),
                                 color = PostDetailMuted,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 15.dp)
                             )
-                            HorizontalDivider(color = PostDetailDivider, modifier = Modifier.padding(top = 13.dp))
+
+                            HorizontalDivider(
+                                color = PostDetailDivider,
+                                modifier = Modifier.padding(top = 13.dp)
+                            )
+
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("${currentPost.replyCount} Replies", color = Color.White, fontWeight = FontWeight.SemiBold)
-                                Text("${currentPost.repostCount} Reposts", color = Color.White, fontWeight = FontWeight.SemiBold)
-                                Text("${currentPost.likeCount} Likes", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${currentPost.replyCount} Replies",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+
+                                Text(
+                                    "${currentPost.repostCount} Reposts",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+
+                                Text(
+                                    "${currentPost.likeCount} Likes",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
+
                             HorizontalDivider(color = PostDetailDivider)
+
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp),
                                 horizontalArrangement = Arrangement.SpaceAround,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ActionCount(Icons.Default.ChatBubbleOutline, currentPost.replyCount, "Reply", PostDetailMuted) {
+                                ActionCount(
+                                    Icons.Default.ChatBubbleOutline,
+                                    currentPost.replyCount,
+                                    "Reply",
+                                    PostDetailMuted
+                                ) {
                                     statusMessage = "Write a reply below."
                                 }
-                                ActionCount(Icons.Default.Repeat, currentPost.repostCount, "Repost", if (isReposted) PostDetailGreen else PostDetailMuted) {
-                                    val viewer = activeAccountId ?: return@ActionCount
+
+                                ActionCount(
+                                    Icons.Default.Repeat,
+                                    currentPost.repostCount,
+                                    "Repost",
+                                    if (isReposted) {
+                                        PostDetailGreen
+                                    } else {
+                                        PostDetailMuted
+                                    }
+                                ) {
+                                    val viewer = activeAccountId
+                                        ?: return@ActionCount
+
                                     scope.launch {
                                         try {
-                                            val created = postRepository.repost(currentPostId, viewer, activeCharacterId)
-                                            if (created) post = post?.copy(repostCount = (post?.repostCount ?: 0) + 1)
-                                            statusMessage = if (created) "Reposted." else "You already reposted this."
+                                            val created = postRepository.repost(
+                                                currentPostId,
+                                                viewer,
+                                                activeCharacterId
+                                            )
+
+                                            if (created) {
+                                                post = post?.copy(
+                                                    repostCount =
+                                                        (post?.repostCount ?: 0) + 1
+                                                )
+                                            }
+
+                                            statusMessage =
+                                                if (created) {
+                                                    "Reposted."
+                                                } else {
+                                                    "You already reposted this."
+                                                }
                                         } catch (e: Exception) {
-                                            statusMessage = e.message ?: "Could not repost."
+                                            statusMessage =
+                                                e.message ?: "Could not repost."
                                         }
                                     }
                                 }
+
                                 ActionCount(
-                                    if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    if (isLiked) {
+                                        Icons.Default.Favorite
+                                    } else {
+                                        Icons.Default.FavoriteBorder
+                                    },
                                     currentPost.likeCount,
                                     "Like",
-                                    if (isLiked) PostDetailPink else PostDetailMuted
+                                    if (isLiked) {
+                                        PostDetailPink
+                                    } else {
+                                        PostDetailMuted
+                                    }
                                 ) {
-                                    val viewer = activeAccountId ?: return@ActionCount
+                                    val viewer = activeAccountId
+                                        ?: return@ActionCount
+
                                     scope.launch {
                                         try {
-                                            postRepository.toggleLike(postId, viewer)
-                                            val delta = if (isLiked) -1 else 1
-                                            post = post?.copy(likeCount = ((post?.likeCount ?: 0) + delta).coerceAtLeast(0))
+                                            postRepository.toggleLike(
+                                                currentPostId,
+                                                viewer
+                                            )
+
+                                            val delta =
+                                                if (isLiked) -1 else 1
+
+                                            post = post?.copy(
+                                                likeCount = (
+                                                    (post?.likeCount ?: 0) + delta
+                                                ).coerceAtLeast(0)
+                                            )
                                         } catch (e: Exception) {
-                                            statusMessage = e.message ?: "Could not update like."
+                                            statusMessage =
+                                                e.message ?: "Could not update like."
                                         }
                                     }
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Visibility, contentDescription = "Views", tint = PostDetailMuted, modifier = Modifier.size(19.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Visibility,
+                                        contentDescription = "Views",
+                                        tint = PostDetailMuted,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+
                                     Spacer(Modifier.width(4.dp))
-                                    Text(viewCount.toString(), color = PostDetailMuted, style = MaterialTheme.typography.labelSmall)
+
+                                    Text(
+                                        viewCount.toString(),
+                                        color = PostDetailMuted,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
                                 }
                             }
+
                             statusMessage?.let {
-                                Text(it, color = PostDetailBlue, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    it,
+                                    color = PostDetailBlue,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
+
                             HorizontalDivider(color = PostDetailDivider)
-                            Text("Replies", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, bottom = 5.dp))
+
+                            Text(
+                                "Replies",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(
+                                    top = 10.dp,
+                                    bottom = 5.dp
+                                )
+                            )
                         }
                     }
-                    items(comments, key = { it.post.id }) { comment ->
+
+                    items(
+                        comments,
+                        key = { it.post.id }
+                    ) { comment ->
                         ReplyPostCard(
                             comment = comment,
                             activeAccountId = activeAccountId,
@@ -318,7 +582,9 @@ fun PostDetailScreen(
                 }
 
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (selectedMediaUri != null) {
@@ -326,41 +592,72 @@ fun PostDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Image/GIF attached", color = PostDetailBlue, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                            Text(
+                                "Image/GIF attached",
+                                color = PostDetailBlue,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+
                             Text(
                                 "Remove",
                                 color = PostDetailMuted,
-                                modifier = Modifier.clickable { selectedMediaUri = null }.padding(8.dp)
+                                modifier = Modifier
+                                    .clickable {
+                                        selectedMediaUri = null
+                                    }
+                                    .padding(8.dp)
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(
                             enabled = !isSending,
                             onClick = {
                                 mediaPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
                                 )
                             }
                         ) {
-                            Icon(Icons.Default.Image, contentDescription = "Attach image or GIF", tint = PostDetailBlue)
+                            Icon(
+                                Icons.Default.Image,
+                                contentDescription = "Attach image or GIF",
+                                tint = PostDetailBlue
+                            )
                         }
+
                         OutlinedTextField(
                             value = replyText,
                             onValueChange = { replyText = it },
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("Post your reply") },
+                            placeholder = {
+                                Text("Post your reply")
+                            },
                             maxLines = 4,
                             enabled = !isSending
                         )
+
                         IconButton(
-                            enabled = (replyText.isNotBlank() || selectedMediaUri != null) &&
-                                !activeAccountId.isNullOrBlank() && !isSending,
+                            enabled = (
+                                replyText.isNotBlank() ||
+                                    selectedMediaUri != null
+                                ) &&
+                                !activeAccountId.isNullOrBlank() &&
+                                !isSending,
                             onClick = {
-                                val viewer = activeAccountId ?: return@IconButton
+                                val viewer = activeAccountId
+                                    ?: return@IconButton
+
                                 val content = replyText.trim()
                                 val attachment = selectedMediaUri
+
                                 isSending = true
+
                                 scope.launch {
                                     try {
                                         val mediaId = attachment?.let {
@@ -370,6 +667,7 @@ fun PostDetailScreen(
                                                 selectedMediaUri = it
                                             )
                                         }
+
                                         postRepository.createComment(
                                             parentPostId = currentPostId,
                                             accountId = viewer,
@@ -377,19 +675,37 @@ fun PostDetailScreen(
                                             content = content,
                                             mediaReferenceId = mediaId
                                         )
+
                                         replyText = ""
                                         selectedMediaUri = null
-                                        post = post?.copy(replyCount = (post?.replyCount ?: 0) + 1)
+
+                                        post = post?.copy(
+                                            replyCount =
+                                                (post?.replyCount ?: 0) + 1
+                                        )
+
                                         statusMessage = null
                                     } catch (e: Exception) {
-                                        statusMessage = e.message ?: "Could not send reply."
+                                        statusMessage =
+                                            e.message ?: "Could not send reply."
                                     } finally {
                                         isSending = false
                                     }
                                 }
                             }
                         ) {
-                            Icon(Icons.Default.Send, contentDescription = "Send reply", tint = if (replyText.isNotBlank() || selectedMediaUri != null) PostDetailBlue else PostDetailMuted)
+                            Icon(
+                                Icons.Default.Send,
+                                contentDescription = "Send reply",
+                                tint = if (
+                                    replyText.isNotBlank() ||
+                                    selectedMediaUri != null
+                                ) {
+                                    PostDetailBlue
+                                } else {
+                                    PostDetailMuted
+                                }
+                            )
                         }
                     }
                 }
@@ -409,86 +725,210 @@ private fun ReplyPostCard(
     onMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+
     val reply = comment.post
-    val name = comment.authorCharacter?.displayName ?: comment.author?.displayName ?: "Unknown account"
-    val handle = comment.authorCharacter?.username ?: comment.author?.username ?: "unknown"
+
+    val name =
+        comment.authorCharacter?.displayName
+            ?: comment.author?.displayName
+            ?: "Unknown account"
+
+    val handle =
+        comment.authorCharacter?.username
+            ?: comment.author?.username
+            ?: "unknown"
+
     val isLiked by if (activeAccountId.isNullOrBlank()) {
-        remember(reply.id) { flowOf(false) }.collectAsStateWithLifecycle(initialValue = false)
+        remember(reply.id) {
+            flowOf(false)
+        }.collectAsStateWithLifecycle(initialValue = false)
     } else {
         remember(reply.id, activeAccountId) {
-            postRepository.isLiked(reply.id, activeAccountId!!)
+            postRepository.isLiked(
+                reply.id,
+                activeAccountId!!
+            )
         }.collectAsStateWithLifecycle(initialValue = false)
     }
+
     val reposts by if (activeAccountId.isNullOrBlank()) {
-        remember(reply.id) { flowOf(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
+        remember(reply.id) {
+            flowOf<List<PostEntity>>(emptyList())
+        }.collectAsStateWithLifecycle(initialValue = emptyList())
     } else {
         remember(postRepository, activeAccountId) {
             postRepository.repostsForAccount(activeAccountId!!)
         }.collectAsStateWithLifecycle(initialValue = emptyList())
     }
-    val isReposted = reposts.any { it.quotedPostId == reply.id }
-    val viewCount by viewStore.observeViewCount(reply.id).collectAsStateWithLifecycle(initialValue = 0)
-    val mediaUri by postRepository.mediaUriForPost(reply.mediaReferenceId)
+
+    val isReposted = reposts.any {
+        it.quotedPostId == reply.id
+    }
+
+    val viewCount by viewStore
+        .observeViewCount(reply.id)
+        .collectAsStateWithLifecycle(initialValue = 0)
+
+    val mediaUri by postRepository
+        .mediaUriForPost(reply.mediaReferenceId)
         .collectAsStateWithLifecycle(initialValue = null)
 
     Column(
-        modifier = Modifier.fillMaxWidth().clickable { onOpenPost(reply.id) }.padding(horizontal = 16.dp, vertical = 11.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                onOpenPost(reply.id)
+            }
+            .padding(horizontal = 16.dp, vertical = 11.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             AvatarCircle(name, 36)
+
             Spacer(Modifier.width(9.dp))
+
             Column {
-                Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text("@$handle", color = PostDetailMuted, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    name,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Text(
+                    "@$handle",
+                    color = PostDetailMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
+
         if (reply.content.isNotBlank()) {
-            Text(reply.content, color = Color.White, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 45.dp, top = 7.dp))
+            Text(
+                reply.content,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(
+                    start = 45.dp,
+                    top = 7.dp
+                )
+            )
         }
+
         if (!mediaUri.isNullOrBlank()) {
-            PostMediaPreview(mediaUri!!, Modifier.fillMaxWidth().padding(start = 45.dp, top = 9.dp).height(210.dp))
+            PostMediaPreview(
+                mediaUri!!,
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 45.dp, top = 9.dp)
+                    .height(210.dp)
+            )
         }
+
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 38.dp, top = 5.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 38.dp, top = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ActionCount(Icons.Default.ChatBubbleOutline, reply.replyCount, "Reply", PostDetailMuted) {
+            ActionCount(
+                Icons.Default.ChatBubbleOutline,
+                reply.replyCount,
+                "Reply",
+                PostDetailMuted
+            ) {
                 onOpenPost(reply.id)
             }
-            ActionCount(Icons.Default.Repeat, reply.repostCount, "Repost", if (isReposted) PostDetailGreen else PostDetailMuted) {
-                val viewer = activeAccountId ?: return@ActionCount
+
+            ActionCount(
+                Icons.Default.Repeat,
+                reply.repostCount,
+                "Repost",
+                if (isReposted) {
+                    PostDetailGreen
+                } else {
+                    PostDetailMuted
+                }
+            ) {
+                val viewer = activeAccountId
+                    ?: return@ActionCount
+
                 scope.launch {
                     try {
-                        val created = postRepository.repost(reply.id, viewer, activeCharacterId)
-                        onMessage(if (created) "Reply reposted." else "You already reposted this reply.")
+                        val created = postRepository.repost(
+                            reply.id,
+                            viewer,
+                            activeCharacterId
+                        )
+
+                        onMessage(
+                            if (created) {
+                                "Reply reposted."
+                            } else {
+                                "You already reposted this reply."
+                            }
+                        )
                     } catch (e: Exception) {
-                        onMessage(e.message ?: "Could not repost reply.")
+                        onMessage(
+                            e.message ?: "Could not repost reply."
+                        )
                     }
                 }
             }
+
             ActionCount(
-                if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                if (isLiked) {
+                    Icons.Default.Favorite
+                } else {
+                    Icons.Default.FavoriteBorder
+                },
                 reply.likeCount,
                 "Like",
-                if (isLiked) PostDetailPink else PostDetailMuted
+                if (isLiked) {
+                    PostDetailPink
+                } else {
+                    PostDetailMuted
+                }
             ) {
-                val viewer = activeAccountId ?: return@ActionCount
+                val viewer = activeAccountId
+                    ?: return@ActionCount
+
                 scope.launch {
                     try {
-                        postRepository.toggleLike(reply.id, viewer)
+                        postRepository.toggleLike(
+                            reply.id,
+                            viewer
+                        )
                     } catch (e: Exception) {
-                        onMessage(e.message ?: "Could not update like.")
+                        onMessage(
+                            e.message ?: "Could not update like."
+                        )
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Visibility, contentDescription = "Views", tint = PostDetailMuted, modifier = Modifier.size(18.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Visibility,
+                    contentDescription = "Views",
+                    tint = PostDetailMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+
                 Spacer(Modifier.width(3.dp))
-                Text(viewCount.toString(), color = PostDetailMuted, style = MaterialTheme.typography.labelSmall)
+
+                Text(
+                    viewCount.toString(),
+                    color = PostDetailMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
         }
     }
+
     HorizontalDivider(color = PostDetailDivider)
 }
 
@@ -501,43 +941,80 @@ private fun ActionCount(
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 5.dp),
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Icon(image, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
-        Text(count.toString(), color = tint, style = MaterialTheme.typography.labelSmall)
+        Icon(
+            image,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(19.dp)
+        )
+
+        Text(
+            count.toString(),
+            color = tint,
+            style = MaterialTheme.typography.labelSmall
+        )
     }
 }
 
 @Composable
-private fun AvatarCircle(name: String, sizeDp: Int) {
+private fun AvatarCircle(
+    name: String,
+    sizeDp: Int
+) {
     Box(
-        modifier = Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0xFF263238)),
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF263238)),
         contentAlignment = Alignment.Center
     ) {
-        Text(name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+        Text(
+            name.take(1).uppercase(),
+            color = Color.White,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
 @Composable
-private fun PostMediaPreview(uri: String, modifier: Modifier = Modifier) {
+private fun PostMediaPreview(
+    uri: String,
+    modifier: Modifier = Modifier
+) {
     AndroidView(
         modifier = modifier.clip(MaterialTheme.shapes.medium),
         factory = { viewContext ->
-            ImageView(viewContext).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            ImageView(viewContext).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
         },
         update = { imageView ->
             try {
                 val file = File(uri)
-                if (Build.VERSION.SDK_INT >= 28 && file.extension.equals("gif", true)) {
+
+                if (
+                    Build.VERSION.SDK_INT >= 28 &&
+                    file.extension.equals("gif", true)
+                ) {
                     val drawable = ImageDecoder.decodeDrawable(
                         ImageDecoder.createSource(file)
                     )
+
                     imageView.setImageDrawable(drawable)
-                    if (drawable is AnimatedImageDrawable) drawable.start()
+
+                    if (drawable is AnimatedImageDrawable) {
+                        drawable.start()
+                    }
                 } else if (file.exists()) {
-                    imageView.setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
+                    imageView.setImageBitmap(
+                        BitmapFactory.decodeFile(file.absolutePath)
+                    )
                 } else {
                     imageView.setImageURI(Uri.parse(uri))
                 }
@@ -546,4 +1023,4 @@ private fun PostMediaPreview(uri: String, modifier: Modifier = Modifier) {
             }
         }
     )
-} 
+}
