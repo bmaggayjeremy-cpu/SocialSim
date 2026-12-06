@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,7 @@ import com.socialsim.app.ui.components.ProfilePicturePreview
 import com.socialsim.app.ui.components.UnreadCountBadge
 import com.socialsim.app.ui.screens.AIModerationScreen
 import com.socialsim.app.ui.screens.AccountProfileScreen
+import com.socialsim.app.ui.screens.PostDetailScreen
 import com.socialsim.app.ui.screens.BackupRestoreScreen
 import com.socialsim.app.ui.screens.StorageManagementScreen
 import com.socialsim.app.ui.screens.CharacterCreatorScreen
@@ -575,6 +577,22 @@ private fun SocialSimApp(
         mutableStateOf("PROFILE")
     }
 
+    // Post detail is layered over the current destination so Back returns
+    // to the exact profile/tab state that opened the post.
+    var selectedPostId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPostDetail by rememberSaveable { mutableStateOf(false) }
+
+    fun openPostDetail(postId: String) {
+        if (postId.isBlank()) return
+        selectedPostId = postId
+        showPostDetail = true
+    }
+
+    fun closePostDetail() {
+        showPostDetail = false
+        selectedPostId = null
+    }
+
     val profileNavigationStack = remember {
         mutableStateListOf<Pair<String, String>>()
     }
@@ -639,6 +657,7 @@ private fun SocialSimApp(
      * quick shortcuts so both navigation methods behave consistently.
      */
     fun navigateToTab(tab: SocialTab) {
+        closePostDetail()
         selectedTab = tab
         showRoleplayScene = false
         showBackupRestore = false
@@ -665,6 +684,7 @@ private fun SocialSimApp(
     )
 
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     BackHandler(
         enabled = drawerState.isOpen
@@ -675,7 +695,13 @@ private fun SocialSimApp(
     }
 
     BackHandler(
-        enabled = showAccountProfile
+        enabled = showPostDetail
+    ) {
+        closePostDetail()
+    }
+
+    BackHandler(
+        enabled = showAccountProfile && !showPostDetail
     ) {
         closeAccountProfile()
     }
@@ -758,6 +784,7 @@ private fun SocialSimApp(
             containerColor = MaterialTheme.colorScheme.background,
 
             topBar = {
+                if (!showPostDetail) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -821,6 +848,7 @@ private fun SocialSimApp(
                             Text("Roleplay")
                         }
                     }
+                }
                 }
             },
 
@@ -909,9 +937,19 @@ private fun SocialSimApp(
                 }
 
                 when {
+                    showPostDetail && !selectedPostId.isNullOrBlank() -> {
+                        PostDetailScreen(
+                            postId = selectedPostId!!,
+                            postRepository = postRepository,
+                            activeIdentityStore = activeIdentityStore,
+                            onBack = { closePostDetail() }
+                        )
+                    }
+
                     showAccountProfile &&
                         !profileAccountId.isNullOrBlank() -> {
 
+                        saveableStateHolder.SaveableStateProvider("account-profile") {
                         AccountProfileScreen(
                             accountId = profileAccountId!!,
                             activeIdentityStore = activeIdentityStore,
@@ -927,6 +965,9 @@ private fun SocialSimApp(
                             onShowConnections = { accountId, mode ->
                                 openAccountConnections(accountId, mode)
                             },
+                            onOpenPost = { postId ->
+                                openPostDetail(postId)
+                            },
                             onMessageAccount = { recipientAccountId ->
                                 pendingMessageRecipientId =
                                     recipientAccountId
@@ -940,6 +981,7 @@ private fun SocialSimApp(
                                 selectedTab = SocialTab.MESSAGES
                             }
                         )
+                        }
                     }
 
                     showStorageManagement -> {
@@ -1122,4 +1164,4 @@ private fun ManageAdminShortcuts(
         }
     }
 }
- 
+  
