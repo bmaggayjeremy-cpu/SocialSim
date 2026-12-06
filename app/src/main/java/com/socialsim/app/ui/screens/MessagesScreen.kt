@@ -99,7 +99,7 @@ fun MessagesScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -152,9 +152,9 @@ private fun MessagesSectionTab(
     Column(
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 5.dp),
+            .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
             text = title,
@@ -471,19 +471,12 @@ private fun DirectMessagesContent(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 16.dp,
-                    bottom = 100.dp
+                    top = 6.dp,
+                    bottom = 88.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    Text(
-                        text = "Messages",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = activeAccount?.let {
                             "Sending as ${it.displayName}  @${it.username}"
@@ -570,7 +563,7 @@ private fun DirectMessagesContent(
                 if (suggestedAccounts.isNotEmpty()) {
                     item {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
                                 text = "Suggested",
@@ -588,7 +581,7 @@ private fun DirectMessagesContent(
                                 modifier = Modifier.horizontalScroll(
                                     rememberScrollState()
                                 ),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 suggestedAccounts.forEach { account ->
                                     SuggestedAccountCard(
@@ -625,10 +618,10 @@ private fun DirectMessagesContent(
 
                 item {
                     Text(
-                        text = "Messages",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "Your conversations",
+                        style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
