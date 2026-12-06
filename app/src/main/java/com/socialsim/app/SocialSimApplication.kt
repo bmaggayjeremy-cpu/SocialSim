@@ -1,8 +1,8 @@
-
 package com.socialsim.app
 
 import android.app.Application
 import com.socialsim.app.ai.autonomy.AutonomyScheduler
+import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
 import com.socialsim.app.ai.presence.CharacterPresenceScheduler
 import com.socialsim.app.notifications.SocialNotificationManager
 
@@ -23,12 +23,15 @@ class SocialSimApplication : Application() {
             applicationContext
         )
 
-        // Preserve the existing autonomy settings observer.
+        // Preserve the existing background autonomy scheduler.
         AutonomyScheduler.startObserving(
             applicationContext
         )
 
-        // Start periodic fictional character presence updates.
+        // Start the foreground-only live autonomy runtime.
+        LiveAutonomyRuntime.register(this)
+
+        // Preserve periodic fictional character presence updates.
         CharacterPresenceScheduler.start(
             applicationContext
         )
