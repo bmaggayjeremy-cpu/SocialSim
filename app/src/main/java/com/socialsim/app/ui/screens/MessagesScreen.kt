@@ -48,7 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.socialsim.app.ai.AIModelReadiness
 import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
+import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.model.CharacterPresence
@@ -206,6 +208,9 @@ private fun DirectMessagesContent(
     val presenceStore = remember(context) {
         CharacterPresenceStore(context.applicationContext)
     }
+    val modelAssignmentStore = remember(context) {
+        ModelAssignmentStore(context.applicationContext)
+    }
     val typingStore = remember(context) {
         DirectMessageTypingStore(context.applicationContext)
     }
@@ -234,6 +239,51 @@ private fun DirectMessagesContent(
     val characters by database.characterDao()
         .getAll()
         .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var aiReadinessByAccount by remember {
+        mutableStateOf<Map<String, AIModelReadiness>>(emptyMap())
+    }
+
+    LaunchedEffect(accounts, characterLinks, characters) {
+        val charactersById = characters.associateBy { it.id }
+        val updatedReadiness = mutableMapOf<String, AIModelReadiness>()
+
+        accounts.filter {
+            it.isActive && it.accountType.equals("AI", ignoreCase = true)
+        }.forEach { aiAccount ->
+            val linkedCharacter = characterLinks
+                .firstOrNull { it.accountId == aiAccount.id }
+                ?.let { charactersById[it.characterId] }
+                ?.takeIf { it.isActive }
+
+            updatedReadiness[aiAccount.id] = if (linkedCharacter == null) {
+                AIModelReadiness.NotConnected(
+                    role = com.socialsim.app.ai.model.ModelRole.NPC_SOCIAL,
+                    reason = "This AI account is not linked to an active character."
+                )
+            } else {
+                try {
+                    AIModelReadiness.inspectCharacter(
+                        context = context.applicationContext,
+                        assignmentStore = modelAssignmentStore,
+                        character = linkedCharacter
+                    )
+                } catch (exception: Exception) {
+                    AIModelReadiness.NotConnected(
+                        role = if (linkedCharacter.isMajorCharacter) {
+                            com.socialsim.app.ai.model.ModelRole.MAJOR_SOCIAL
+                        } else {
+                            com.socialsim.app.ai.model.ModelRole.NPC_SOCIAL
+                        },
+                        reason = exception.message
+                            ?: "Could not verify this account's AI model."
+                    )
+                }
+            }
+        }
+
+        aiReadinessByAccount = updatedReadiness
+    }
 
     val majorCharacterAccountIds = remember(characterLinks, characters) {
         val charactersById = characters.associateBy { it.id }
@@ -685,7 +735,8 @@ private fun DirectMessagesContent(
                                 account?.id?.let(onOpenProfile)
                             },
                             database = database,
-                            presenceStore = presenceStore
+                            presenceStore = presenceStore,
+                            aiReadiness = account?.id?.let(aiReadinessByAccount::get)
                         )
                         MessagesHairline()
                     }
@@ -798,8 +849,15 @@ private fun DirectMessagesContent(
                     Text(
                         text = otherAccount?.let { "@${it.username}" } ?: "",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MessagesSecondaryText,                         maxLines = 1
+                        color = MessagesSecondaryText,
+                        maxLines = 1
                     )
+
+                    if (isAIConversation && otherAccount != null) {
+                        AIAccountConnectionLabel(
+                            readiness = aiReadinessByAccount[otherAccount.id]
+                        )
+                    }
                 }
 
                 if (otherAccount != null) {
@@ -1305,7 +1363,8 @@ private fun DirectConversationRow(
     onOpenConversation: () -> Unit,
     onOpenProfile: () -> Unit,
     database: AppDatabase,
-    presenceStore: CharacterPresenceStore
+    presenceStore: CharacterPresenceStore,
+    aiReadiness: AIModelReadiness?
 ) {
     Row(
         modifier = Modifier
@@ -1348,6 +1407,10 @@ private fun DirectConversationRow(
                 maxLines = 1
             )
 
+            if (account?.accountType.equals("AI", ignoreCase = true)) {
+                AIAccountConnectionLabel(readiness = aiReadiness)
+            }
+
             if (account != null) {
                 AccountPresenceControls(
                     account = account,
@@ -1360,6 +1423,40 @@ private fun DirectConversationRow(
 
         if (unreadCount > 0) {
             UnreadCountBadge(count = unreadCount)
+        }
+    }
+}
+
+@Composable
+private fun AIAccountConnectionLabel(
+    readiness: AIModelReadiness?
+) {
+    val connected = readiness is AIModelReadiness.Ready
+    val detail = (readiness as? AIModelReadiness.NotConnected)?.reason
+
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = when (readiness) {
+                is AIModelReadiness.Ready -> "Online"
+                is AIModelReadiness.NotConnected -> "🫥 Not connected"
+                null -> "Checking AI model..."
+            },
+            color = when (readiness) {
+                is AIModelReadiness.Ready -> Color(0xFF2ECC71)
+                is AIModelReadiness.NotConnected -> Color(0xFFFF8A80)
+                null -> MessagesSecondaryText
+            },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium
+        )
+        if (!connected && !detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                color = MessagesSecondaryText,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
