@@ -380,6 +380,7 @@ object LiveAutonomyRuntime {
             scope.launch {
                 try {
                     if (!settingsStore.settings.first().isEnabled) {
+                        typingStore.setStatus(conversationId, aiAccountId, "Global Autonomy is turned off.")
                         return@launch
                     }
 
@@ -422,6 +423,7 @@ object LiveAutonomyRuntime {
                             ?: return@launch
 
                     if (!character.isActive || character.isPaused) {
+                        typingStore.setStatus(conversationId, aiAccountId, "This AI character is paused or inactive.")
                         return@launch
                     }
 
@@ -430,6 +432,7 @@ object LiveAutonomyRuntime {
                             .characterAutonomyEnabled(character.id)
                             .first()
                     ) {
+                        typingStore.setStatus(conversationId, aiAccountId, "Autonomy is disabled for this AI character.")
                         return@launch
                     }
 
@@ -450,6 +453,7 @@ object LiveAutonomyRuntime {
                         presenceStore.refreshPresence(character.id) ==
                         CharacterPresence.OFFLINE
                     ) {
+                        typingStore.setStatus(conversationId, aiAccountId, "This character is offline or asleep and will reply when active.")
                         return@launch
                     }
 
