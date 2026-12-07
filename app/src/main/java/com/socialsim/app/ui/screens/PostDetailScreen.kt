@@ -1,4 +1,3 @@
-```kotlin
 package com.socialsim.app.ui.screens
 
 import android.graphics.BitmapFactory
@@ -768,7 +767,6 @@ fun PostDetailScreen(
         }
     }
 }
-// Part 2 of 3
 @Composable
 private fun ReplyPostCard(
     comment: com.socialsim.app.data.repository.FeedComment,
@@ -1002,8 +1000,6 @@ private fun ReplyPostCard(
 
     HorizontalDivider(color = PostDetailDivider)
 }
-// Part 3 of 3
-
 @Composable
 private fun ActionCount(
     image: androidx.compose.ui.graphics.vector.ImageVector,
