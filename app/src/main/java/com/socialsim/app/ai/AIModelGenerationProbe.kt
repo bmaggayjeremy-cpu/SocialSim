@@ -8,6 +8,7 @@ import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
