@@ -1,6 +1,7 @@
 
 package com.socialsim.app.data.repository
 
+import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
 import com.socialsim.app.data.dao.AccountDao
 import com.socialsim.app.data.dao.CharacterDao
 import com.socialsim.app.data.dao.MediaReferenceDao
@@ -157,6 +158,9 @@ class PostRepository(
                 visibility = "PUBLIC"
             )
         )
+
+        // Wake the foreground autonomy loop immediately after the post is saved.
+        LiveAutonomyRuntime.requestImmediateCycle()
     }
 
     suspend fun updateTextPost(
