@@ -1,3 +1,4 @@
+
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.background
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -156,6 +159,7 @@ private fun MessagesSectionTab(
 ) {
     Column(
         modifier = Modifier
+            .width(IntrinsicSize.Max)
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -170,7 +174,7 @@ private fun MessagesSectionTab(
 
         Box(
             modifier = Modifier
-                .widthForMessagesTab()
+                .fillMaxWidth()
                 .height(3.dp)
                 .background(
                     color = if (selected) MessagesAccentBlue else Color.Transparent,
@@ -179,9 +183,6 @@ private fun MessagesSectionTab(
         )
     }
 }
-
-private fun Modifier.widthForMessagesTab(): Modifier =
-    this.then(Modifier.fillMaxWidth(1f))
 
 @Composable
 private fun DirectMessagesContent(
@@ -797,7 +798,8 @@ private fun DirectMessagesContent(
                         text = otherAccount?.let { "@${it.username}" } ?: "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MessagesSecondaryText,
-                        maxLines = 1
+                        maxLines = 1,
+
                     )
                 }
 
@@ -1195,6 +1197,62 @@ private fun NewDirectMessageCard(
                             "${it.displayName}  @${it.username}"
                         } ?: "Choose an account"
                     )
+
+@Composable
+private fun NewDirectMessageCard(
+    recipients: List<AccountEntity>,
+    selectedRecipientId: String,
+    recipientMenuExpanded: Boolean,
+    onRecipientMenuExpandedChange: (Boolean) -> Unit,
+    onRecipientSelected: (String) -> Unit,
+    onCancel: () -> Unit,
+    onOpenConversation: () -> Unit,
+    enabled: Boolean
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MessagesInputSurface),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "New message",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Cancel",
+                    modifier = Modifier.clickable(onClick = onCancel),
+                    color = MessagesAccentBlue,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+
+            Box {
+                OutlinedButton(
+                    onClick = {
+                        onRecipientMenuExpandedChange(true)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled
+                ) {
+                    val recipient = recipients.firstOrNull {
+                        it.id == selectedRecipientId
+                    }
+                    Text(
+                        recipient?.let {
+                            "${it.displayName}  @${it.username}"
+                        } ?: "Choose an account"
+                    )
                 }
 
                 DropdownMenu(
@@ -1478,4 +1536,4 @@ private fun MessagesHairline() {
             .height(1.dp)
             .background(MessagesDividerColor)
     )
-}  
+}
