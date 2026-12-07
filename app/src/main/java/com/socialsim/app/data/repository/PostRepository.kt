@@ -376,9 +376,10 @@ class PostRepository(
             "A reply needs text or an image/GIF attachment."
         }
 
-        require(accountDao.getById(accountId) != null) {
-            "The selected account no longer exists."
-        }
+        val authorAccount = accountDao.getById(accountId)
+            ?: throw IllegalArgumentException(
+                "The selected account no longer exists."
+            )
 
         if (characterId != null) {
             require(characterDao.getById(characterId) != null) {
@@ -436,7 +437,12 @@ class PostRepository(
 
         interactionDao.insertCommentAndUpdateCount(comment)
 
-        // Wake AI characters immediately after a human reply is saved.
-        LiveAutonomyRuntime.requestImmediateCycle()
+        // Only a human MAIN/ALT reply should wake the AI social feed.
+        if (
+            authorAccount.accountType.equals("MAIN", ignoreCase = true) ||
+            authorAccount.accountType.equals("ALT", ignoreCase = true)
+        ) {
+            LiveAutonomyRuntime.requestImmediateCycle()
+        }
     }
 }
