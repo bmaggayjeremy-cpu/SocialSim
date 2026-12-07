@@ -601,7 +601,6 @@ fun AccountProfileScreen(
         }
     }
 }
-
 @Composable
 private fun ProfileBannerHeader(
     banner: ProfileBanner?,
@@ -894,7 +893,6 @@ private fun AccountConnectionRow(
         color = AccountProfileDivider
     )
 }
-
 @Composable
 private fun AccountProfileTimeline(
     account: AccountEntity,
@@ -926,37 +924,59 @@ private fun AccountProfileTimeline(
         bookmarkStore.observeFavoritePostIds(account.id)
     }.collectAsStateWithLifecycle(initialValue = emptySet())
 
-    // This Room Flow observes every non-archived post, including replies, so
-    // favorite cards refresh when their live counts or content change.
+    // Observe all non-archived posts so bookmarked replies and repost targets
+    // can be resolved and refreshed when their content changes.
     val allAvailablePosts by database.postDao()
         .getTimeline()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val postsById = remember(allAvailablePosts) {
+        allAvailablePosts.associateBy { it.id }
+    }
+
+    fun isRenderable(post: PostEntity): Boolean {
+        return !post.isDeleted &&
+            (
+                post.content.isNotBlank() ||
+                    !post.mediaReferenceId.isNullOrBlank()
+                )
+    }
+
     val visiblePosts = when (selectedTab) {
-        AccountProfileTab.POSTS -> posts.filter {
-            it.parentPostId == null &&
-                !it.isDeleted &&
-                !it.postType.equals("REPOST", true)
+        AccountProfileTab.POSTS -> posts.filter { post ->
+            post.parentPostId == null &&
+                !post.postType.equals("REPOST", true) &&
+                isRenderable(post)
         }
 
-        AccountProfileTab.REPLIES -> posts.filter {
-            it.parentPostId != null &&
-                !it.isDeleted &&
-                !it.postType.equals("REPOST", true)
+        AccountProfileTab.REPLIES -> posts.filter { post ->
+            post.parentPostId != null &&
+                !post.postType.equals("REPOST", true) &&
+                isRenderable(post)
         }
 
-        AccountProfileTab.REPOSTS -> reposts.filter {
-            !it.isDeleted
+        AccountProfileTab.REPOSTS -> reposts.filter { repost ->
+            if (repost.isDeleted) {
+                false
+            } else {
+                val original = repost.quotedPostId
+                    ?.let { postsById[it] }
+
+                original?.let { isRenderable(it) }
+                    ?: isRenderable(repost)
+            }
         }
 
-        AccountProfileTab.LIKES -> likedPosts.filter {
-            !it.isDeleted && it.parentPostId == null
+        AccountProfileTab.LIKES -> likedPosts.filter { post ->
+            post.parentPostId == null &&
+                !post.postType.equals("REPOST", true) &&
+                isRenderable(post)
         }
 
-        AccountProfileTab.FAVORITES -> allAvailablePosts.filter {
-            it.id in favoritePostIds &&
-                !it.isDeleted &&
-                !it.postType.equals("REPOST", true)
+        AccountProfileTab.FAVORITES -> allAvailablePosts.filter { post ->
+            post.id in favoritePostIds &&
+                !post.postType.equals("REPOST", true) &&
+                isRenderable(post)
         }.sortedByDescending { it.createdAt }
     }
 
@@ -1007,7 +1027,10 @@ private fun AccountProfileTimeline(
                     database = database,
                     isRepost = selectedTab == AccountProfileTab.REPOSTS,
                     isReply = selectedTab == AccountProfileTab.REPLIES ||
-                        (selectedTab == AccountProfileTab.FAVORITES && post.parentPostId != null),
+                        (
+                            selectedTab == AccountProfileTab.FAVORITES &&
+                                post.parentPostId != null
+                            ),
                     showActualAuthor = selectedTab == AccountProfileTab.FAVORITES,
                     activeAccountId = activeAccountId,
                     postRepository = postRepository,
@@ -1034,10 +1057,21 @@ private fun AccountProfilePostRow(
     onOpenPost: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var originalPost by remember(post.id) { mutableStateOf<PostEntity?>(null) }
-    var actionMessage by remember(post.id) { mutableStateOf<String?>(null) }
-    val viewedPostId = if (isRepost) post.quotedPostId ?: post.id else post.id
+    var originalPost by remember(post.id) {
+        mutableStateOf<PostEntity?>(null)
+    }
+    var actionMessage by remember(post.id) {
+        mutableStateOf<String?>(null)
+    }
+
+    val viewedPostId = if (isRepost) {
+        post.quotedPostId ?: post.id
+    } else {
+        post.id
+    }
+
     val displayPost = if (isRepost) originalPost else post
+
     var resolvedAuthor by remember(viewedPostId) {
         mutableStateOf<AccountEntity?>(null)
     }
@@ -1048,52 +1082,76 @@ private fun AccountProfilePostRow(
     LaunchedEffect(displayPost?.authorAccountId, displayPost?.authorCharacterId) {
         resolvedAuthor = null
         resolvedCharacter = null
+
         val authorAccountId = displayPost?.authorAccountId
+
         if (!authorAccountId.isNullOrBlank()) {
             resolvedAuthor = database.accountDao().getById(authorAccountId)
         }
+
         val authorCharacterId = displayPost?.authorCharacterId
+
         if (!authorCharacterId.isNullOrBlank()) {
             resolvedCharacter = database.characterDao().getById(authorCharacterId)
         }
     }
 
     val isLiked by if (activeAccountId.isNullOrBlank()) {
-        remember(post.id) { flowOf(false) }.collectAsStateWithLifecycle(initialValue = false)
+        remember(post.id) {
+            flowOf(false)
+        }.collectAsStateWithLifecycle(initialValue = false)
     } else {
         remember(post.id, activeAccountId) {
             postRepository.isLiked(viewedPostId, activeAccountId)
         }.collectAsStateWithLifecycle(initialValue = false)
     }
+
     val activeReposts by if (activeAccountId.isNullOrBlank()) {
-        remember(post.id) { flowOf<List<PostEntity>>(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
+        remember(post.id) {
+            flowOf<List<PostEntity>>(emptyList())
+        }.collectAsStateWithLifecycle(initialValue = emptyList())
     } else {
         remember(postRepository, activeAccountId) {
             postRepository.repostsForAccount(activeAccountId)
         }.collectAsStateWithLifecycle(initialValue = emptyList())
     }
-    val isReposted = activeReposts.any { it.quotedPostId == viewedPostId }
+
+    val isReposted = activeReposts.any {
+        it.quotedPostId == viewedPostId
+    }
+
     val viewCount by remember(viewedPostId) {
         postViewStore.observeViewCount(viewedPostId)
     }.collectAsStateWithLifecycle(initialValue = 0)
-    val mediaUri by postRepository.mediaUriForPost(displayPost?.mediaReferenceId)
+
+    val mediaUri by postRepository
+        .mediaUriForPost(displayPost?.mediaReferenceId)
         .collectAsStateWithLifecycle(initialValue = null)
-    var parentUsername by remember(post.id) { mutableStateOf<String?>(null) }
+
+    var parentUsername by remember(post.id) {
+        mutableStateOf<String?>(null)
+    }
 
     LaunchedEffect(post.parentPostId, isReply) {
         parentUsername = null
+
         if (isReply && !post.parentPostId.isNullOrBlank()) {
             val parent = database.postDao().getById(post.parentPostId!!)
+
             parentUsername = parent?.let {
-                database.accountDao().getById(it.authorAccountId)?.username
-            }
+                database.accountDao()
+                    .getById(it.authorAccountId)
+                    ?.username
+            } ?: "unknown"
         }
     }
 
     LaunchedEffect(post.quotedPostId, isRepost) {
         originalPost = null
+
         if (isRepost && !post.quotedPostId.isNullOrBlank()) {
-            originalPost = database.postDao().getById(post.quotedPostId!!)
+            originalPost = database.postDao()
+                .getById(post.quotedPostId!!)
                 ?.takeIf { !it.isDeleted }
         }
     }
@@ -1105,8 +1163,11 @@ private fun AccountProfilePostRow(
     } else {
         linkedCharacter?.displayName ?: account.displayName
     }
+
     val authorUsername = if (showActualAuthor) {
-        resolvedCharacter?.username ?: resolvedAuthor?.username ?: "unknown"
+        resolvedCharacter?.username
+            ?: resolvedAuthor?.username
+            ?: "unknown"
     } else {
         linkedCharacter?.username ?: account.username
     }
@@ -1119,10 +1180,21 @@ private fun AccountProfilePostRow(
     ) {
         if (isRepost) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Repeat, contentDescription = null, tint = AccountProfileBlue, modifier = Modifier.size(15.dp))
-                Text(" Reposted", color = AccountProfileBlue, style = MaterialTheme.typography.labelMedium)
+                Icon(
+                    Icons.Default.Repeat,
+                    contentDescription = null,
+                    tint = AccountProfileBlue,
+                    modifier = Modifier.size(15.dp)
+                )
+
+                Text(
+                    " Reposted",
+                    color = AccountProfileBlue,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
         }
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             SocialAvatar(
                 displayName = authorName,
@@ -1138,12 +1210,28 @@ private fun AccountProfilePostRow(
                 },
                 size = 42.dp
             )
+
             Spacer(Modifier.width(10.dp))
+
             Column(modifier = Modifier.weight(1f)) {
-                Text(authorName, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("@$authorUsername", color = AccountProfileMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    authorName,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    "@$authorUsername",
+                    color = AccountProfileMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
+
         if (isReply && !parentUsername.isNullOrBlank()) {
             Text(
                 text = "Replying to @$parentUsername",
@@ -1152,10 +1240,22 @@ private fun AccountProfilePostRow(
                 modifier = Modifier.padding(start = 52.dp, top = 7.dp)
             )
         }
-        val displayContent = if (isRepost) originalPost?.content ?: "Shared a post" else post.content
-        if (displayContent.isNotBlank()) {
-            Text(displayContent, color = Color.White, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 52.dp, top = 8.dp))
+
+        val displayContent = if (isRepost) {
+            originalPost?.content.orEmpty()
+        } else {
+            post.content
         }
+
+        if (displayContent.isNotBlank()) {
+            Text(
+                displayContent,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(start = 52.dp, top = 8.dp)
+            )
+        }
+
         if (!mediaUri.isNullOrBlank()) {
             AndroidView(
                 modifier = Modifier
@@ -1171,13 +1271,19 @@ private fun AccountProfilePostRow(
                 update = { imageView ->
                     try {
                         val file = File(mediaUri!!)
-                        if (Build.VERSION.SDK_INT >= 28 &&
+
+                        if (
+                            Build.VERSION.SDK_INT >= 28 &&
                             file.extension.equals("gif", ignoreCase = true)
                         ) {
                             val source = ImageDecoder.createSource(file)
                             val drawable = ImageDecoder.decodeDrawable(source)
+
                             imageView.setImageDrawable(drawable)
-                            if (drawable is AnimatedImageDrawable) drawable.start()
+
+                            if (drawable is AnimatedImageDrawable) {
+                                drawable.start()
+                            }
                         } else {
                             imageView.setImageURI(Uri.fromFile(file))
                         }
@@ -1187,58 +1293,147 @@ private fun AccountProfilePostRow(
                 }
             )
         }
+
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 44.dp, top = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 44.dp, top = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onOpenPost(viewedPostId) }) {
-                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Reply", tint = AccountProfileMuted)
+                IconButton(
+                    onClick = { onOpenPost(viewedPostId) }
+                ) {
+                    Icon(
+                        Icons.Default.ChatBubbleOutline,
+                        contentDescription = "Reply",
+                        tint = AccountProfileMuted
+                    )
                 }
-                Text((displayPost?.replyCount ?: post.replyCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+
+                Text(
+                    (displayPost?.replyCount ?: post.replyCount).toString(),
+                    color = AccountProfileMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     enabled = !activeAccountId.isNullOrBlank() && !isRepost,
                     onClick = {
                         val viewer = activeAccountId ?: return@IconButton
+
                         scope.launch {
                             try {
-                                val created = postRepository.repost(viewedPostId, viewer, null)
-                                actionMessage = if (created) "Reposted" else "Already reposted"
-                            } catch (e: Exception) { actionMessage = e.message ?: "Could not repost" }
+                                val created = postRepository.repost(
+                                    viewedPostId,
+                                    viewer,
+                                    null
+                                )
+
+                                actionMessage = if (created) {
+                                    "Reposted"
+                                } else {
+                                    "Already reposted"
+                                }
+                            } catch (e: Exception) {
+                                actionMessage = e.message ?: "Could not repost"
+                            }
                         }
                     }
-                ) { Icon(Icons.Default.Repeat, contentDescription = "Repost", tint = if (isReposted) Color(0xFF00BA7C) else AccountProfileMuted) }
-                Text((displayPost?.repostCount ?: post.repostCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+                ) {
+                    Icon(
+                        Icons.Default.Repeat,
+                        contentDescription = "Repost",
+                        tint = if (isReposted) {
+                            Color(0xFF00BA7C)
+                        } else {
+                            AccountProfileMuted
+                        }
+                    )
+                }
+
+                Text(
+                    (displayPost?.repostCount ?: post.repostCount).toString(),
+                    color = AccountProfileMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     enabled = !activeAccountId.isNullOrBlank(),
                     onClick = {
                         val viewer = activeAccountId ?: return@IconButton
+
                         scope.launch {
-                            try { postRepository.toggleLike(viewedPostId, viewer) }
-                            catch (e: Exception) { actionMessage = e.message ?: "Could not update like" }
+                            try {
+                                postRepository.toggleLike(viewedPostId, viewer)
+                            } catch (e: Exception) {
+                                actionMessage = e.message ?: "Could not update like"
+                            }
                         }
                     }
                 ) {
-                    Icon(if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Like", tint = if (isLiked) Color(0xFFF91880) else AccountProfileMuted)
+                    Icon(
+                        if (isLiked) {
+                            Icons.Default.Favorite
+                        } else {
+                            Icons.Default.FavoriteBorder
+                        },
+                        contentDescription = "Like",
+                        tint = if (isLiked) {
+                            Color(0xFFF91880)
+                        } else {
+                            AccountProfileMuted
+                        }
+                    )
                 }
-                Text((displayPost?.likeCount ?: post.likeCount).toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+
+                Text(
+                    (displayPost?.likeCount ?: post.likeCount).toString(),
+                    color = AccountProfileMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
+
             PostBookmarkButton(
                 postId = viewedPostId,
                 accountId = activeAccountId.orEmpty()
             )
+
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Visibility, contentDescription = "Views", tint = AccountProfileMuted, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Default.Visibility,
+                    contentDescription = "Views",
+                    tint = AccountProfileMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+
                 Spacer(Modifier.width(4.dp))
-                Text(viewCount.toString(), color = AccountProfileMuted, style = MaterialTheme.typography.labelSmall)
+
+                Text(
+                    viewCount.toString(),
+                    color = AccountProfileMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
         }
-        actionMessage?.let { Text(it, color = AccountProfileBlue, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 52.dp)) }
+
+        actionMessage?.let {
+            Text(
+                it,
+                color = AccountProfileBlue,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(start = 52.dp)
+            )
+        }
     }
-    HorizontalDivider(thickness = 1.dp, color = AccountProfileDivider)
-}  
+
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = AccountProfileDivider
+    )
+}
