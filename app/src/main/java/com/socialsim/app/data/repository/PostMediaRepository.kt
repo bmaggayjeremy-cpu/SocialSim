@@ -1,8 +1,10 @@
+
 package com.socialsim.app.data.repository
 
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.MediaReferenceEntity
 import com.socialsim.app.data.entity.PostEntity
@@ -78,11 +80,17 @@ class PostMediaRepository(
                 database.mediaReferenceDao().insert(mediaReference)
                 database.postDao().insert(post)
             }
-            return postId
         } catch (exception: Exception) {
             withContext(Dispatchers.IO) { savedFile.delete() }
             throw exception
         }
+
+        // Both the media reference and post are committed before autonomy is woken.
+        LiveAutonomyRuntime.requestImmediateCycle(
+            mediaPostPublished = true
+        )
+
+        return postId
     }
 
     /**
