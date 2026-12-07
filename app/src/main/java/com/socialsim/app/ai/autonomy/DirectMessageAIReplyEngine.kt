@@ -80,7 +80,9 @@ class DirectMessageAIReplyEngine(
      * usable reply cannot be generated.
      */
     suspend fun replyToLatestIncomingMessage(
-        characterId: String
+        characterId: String,
+        conversationId: String? = null,
+        expectedAiAccountId: String? = null
     ): Boolean {
 
         if (characterId.isBlank()) {
@@ -101,6 +103,12 @@ class DirectMessageAIReplyEngine(
 
         val link = linkDao.getByCharacterId(characterId)
             ?: return false
+
+        if (expectedAiAccountId != null && link.accountId != expectedAiAccountId) {
+            val targetConversation = conversationId ?: return false
+            typingStore.setStatus(targetConversation, expectedAiAccountId, "This conversation is linked to a different AI account.")
+            return false
+        }
 
         val aiAccount = accountDao.getById(link.accountId)
             ?: return false
@@ -135,7 +143,8 @@ class DirectMessageAIReplyEngine(
             .getAll()
             .first()
             .filter { conversation ->
-                conversation.id in conversationIds &&
+                (conversationId == null || conversation.id == conversationId) &&
+                    conversation.id in conversationIds &&
                     conversation.conversationType.equals(
                         "DIRECT",
                         ignoreCase = true
@@ -255,7 +264,10 @@ class DirectMessageAIReplyEngine(
             }
         }
 
-        val candidate = newestCandidate ?: return false
+        val candidate = newestCandidate ?: run {
+            if (conversationId != null) typingStore.setStatus(conversationId, aiAccount.id, "No unanswered message was found for this AI account. Check the conversation participants and account link.")
+            return false
+        }
 
         /*
          * Recheck character and AI account state before generating.
@@ -441,7 +453,8 @@ class DirectMessageAIReplyEngine(
                 maximumMemoriesPerLayer = 6
             )
 
-        } catch (_: Exception) {
+        } catch (exception: Exception) {
+            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Could not prepare reply: ${exception.message ?: exception.javaClass.simpleName}")
             return false
         }
 
@@ -470,6 +483,8 @@ class DirectMessageAIReplyEngine(
             // Typing indicator storage must never block message generation.
         }
 
+        typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Loading the assigned local model and generating a reply...")
+
         val generated = try {
 
             /*
@@ -482,16 +497,25 @@ class DirectMessageAIReplyEngine(
              * terminate a synchronous llama.cpp native call already running;
              * that call must return before the shared native lock is released.
              */
-            withTimeoutOrNull(GENERATION_TIMEOUT_MILLIS) {
+            val result = withTimeoutOrNull(GENERATION_TIMEOUT_MILLIS) {
                 modelSwapper.generate(
                     role = role,
                     prompt = prompt,
                     maxTokens = MAX_GENERATION_TOKENS,
                     contextSize = MODEL_CONTEXT_SIZE,
                     priority = LlamaGenerationPriority.DIRECT_MESSAGE
-                ).getOrNull()
-            } ?: return false
-
+                ).getOrThrow()
+            }
+            if (result == null) {
+                typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Reply generation timed out after 55 seconds. The native model call may still be finishing.")
+                return false
+            }
+            result
+        } catch (exception: kotlinx.coroutines.CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Model generation failed: ${exception.message ?: exception.javaClass.simpleName}")
+            return false
         } finally {
 
             try {
@@ -505,8 +529,10 @@ class DirectMessageAIReplyEngine(
             }
         }
 
-        val replyText = cleanReply(generated)
-            ?: return false
+        val replyText = cleanReply(generated) ?: run {
+            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "The model returned empty or unusable reply text.")
+            return false
+        }
 
         // If presence changed during generation, keep the incoming
         // message pending rather than saving a reply or reply marker.
@@ -566,7 +592,7 @@ class DirectMessageAIReplyEngine(
          * No Room entity, DAO, migration, or database version change
          * is needed.
          */
-        return try {
+        val replySaved = try {
 
             database.withTransaction {
 
@@ -618,9 +644,14 @@ class DirectMessageAIReplyEngine(
                 true
             }
 
-        } catch (_: Exception) {
+        } catch (exception: Exception) {
+            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Could not save the generated reply: ${exception.message ?: exception.javaClass.simpleName}")
             false
         }
+
+        if (replySaved) typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, null)
+        else typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "A reply was generated but could not be saved, or the message was already handled.")
+        return replySaved
     }
 
     /**
