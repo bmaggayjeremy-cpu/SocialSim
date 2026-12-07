@@ -624,6 +624,7 @@ object LiveAutonomyRuntime {
                 }
 
                 var replied: Boolean
+                var repliedAny = false
 
                 do {
                     val latestSettings =
@@ -651,9 +652,13 @@ object LiveAutonomyRuntime {
                             expectedAiAccountId = trigger.aiAccountId
                         )
 
-                    if (replied) typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, null)
+                    if (replied) repliedAny = true
 
                 } while (replied)
+
+                if (repliedAny) {
+                    typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, null)
+                }
 
             } catch (exception: CancellationException) {
                 throw exception
