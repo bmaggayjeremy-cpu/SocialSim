@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.socialsim.app.ai.AIModelReadiness
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
@@ -141,6 +142,12 @@ class AutonomyWorker(
                     .getAll()
                     .first()
 
+            val assignmentStore =
+                ModelAssignmentStore(context)
+
+            val readinessErrors =
+                mutableListOf<String>()
+
             val eligibleCharacterIds =
                 mutableListOf<String>()
 
@@ -155,6 +162,21 @@ class AutonomyWorker(
                         .first()
 
                 if (!characterEnabled) continue
+
+                val readiness = AIModelReadiness.inspectCharacter(
+                    context = context,
+                    assignmentStore = assignmentStore,
+                    character = character
+                )
+
+                if (readiness !is AIModelReadiness.Ready) {
+                    if (readiness is AIModelReadiness.NotConnected) {
+                        readinessErrors.add(
+                            "${character.displayName}: ${readiness.reason}"
+                        )
+                    }
+                    continue
+                }
 
                 /*
                  * Refresh the character's current presence before
@@ -236,7 +258,12 @@ class AutonomyWorker(
                         "dm_replies_saved" to 0,
                         "dm_reactions_saved" to 0,
                         "media_reactions_saved" to 0,
-                        "checkpoint_advanced" to false
+                        "checkpoint_advanced" to false,
+                        "readiness_errors" to readinessErrors
+                            .distinct()
+                            .take(8)
+                            .joinToString("\n")
+                            .take(3000)
                     )
                 )
             }
@@ -244,9 +271,6 @@ class AutonomyWorker(
             // -------------------------------------------------
             // 4. CREATE SHARED MODEL ENGINES
             // -------------------------------------------------
-
-            val assignmentStore =
-                ModelAssignmentStore(context)
 
             modelSwapper =
                 LlamaModelSwapper(
