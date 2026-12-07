@@ -220,6 +220,23 @@ class DirectMessageTypingStore(context: Context) {
             } else {
                 preferences[activeTypingKey] = entries
             }
+
+            val statuses = preferences[replyStatusKey]
+                .orEmpty()
+                .filter { entry ->
+                    val parts = entry.split(ENTRY_SEPARATOR, limit = 4)
+                    val timestamp = parts.getOrNull(2)?.toLongOrNull()
+                    timestamp != null &&
+                        now - timestamp in 0..STATUS_EXPIRATION_MILLIS &&
+                        parts.getOrNull(3).orEmpty().isNotBlank()
+                }
+                .toSet()
+
+            if (statuses.isEmpty()) {
+                preferences.remove(replyStatusKey)
+            } else {
+                preferences[replyStatusKey] = statuses
+            }
         }
     }
 }
