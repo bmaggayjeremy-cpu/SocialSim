@@ -441,8 +441,10 @@ object LiveAutonomyRuntime {
 
                     // Do not show Typing unless the assigned local model is usable.
                     if (readiness !is AIModelReadiness.Ready) {
+                        typingStore.setStatus(conversationId, aiAccountId, "🫥 Not connected: ${readiness.reason}")
                         return@launch
                     }
+                    typingStore.setStatus(conversationId, aiAccountId, "Queued for local AI reply...")
 
                     if (
                         presenceStore.refreshPresence(character.id) ==
@@ -452,11 +454,7 @@ object LiveAutonomyRuntime {
                     }
 
                     // Show Typing immediately while the reply is queued.
-                    typingStore.setTyping(
-                        conversationId = conversationId,
-                        accountId = aiAccountId,
-                        isTyping = true
-                    )
+                    // Typing is reserved for actual local model generation.
 
                     enqueueDmTrigger(
                         characterId = character.id,
@@ -592,8 +590,10 @@ object LiveAutonomyRuntime {
                 )
 
                 if (readiness !is AIModelReadiness.Ready) {
+                    typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "🫥 Not connected: ${readiness.reason}")
                     return
                 }
+                typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "Preparing your reply...")
 
                 val snapshot =
                     presenceStore.observeSnapshot(characterId).first()
@@ -623,12 +623,6 @@ object LiveAutonomyRuntime {
                     return
                 }
 
-                typingStore.setTyping(
-                    conversationId = trigger.conversationId,
-                    accountId = trigger.aiAccountId,
-                    isTyping = true
-                )
-
                 var replied: Boolean
 
                 do {
@@ -652,23 +646,23 @@ object LiveAutonomyRuntime {
 
                     replied =
                         dmReplyEngine.replyToLatestIncomingMessage(
-                            characterId
+                            characterId = characterId,
+                            conversationId = trigger.conversationId,
+                            expectedAiAccountId = trigger.aiAccountId
                         )
 
-                    if (replied) {
-                        typingStore.setTyping(
-                            conversationId = trigger.conversationId,
-                            accountId = trigger.aiAccountId,
-                            isTyping = true
-                        )
-                    }
+                    if (replied) typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, null)
 
                 } while (replied)
 
             } catch (exception: CancellationException) {
                 throw exception
-            } catch (_: Exception) {
-                // Keep the actor alive for later messages.
+            } catch (exception: Exception) {
+                try {
+                    typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "DM reply failed: ${exception.message ?: exception.javaClass.simpleName}")
+                } catch (_: Exception) {
+                    // Diagnostics must never kill the reply actor.
+                }
             } finally {
                 try {
                     typingStore.setTyping(
