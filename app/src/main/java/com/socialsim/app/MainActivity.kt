@@ -1203,6 +1203,7 @@ private fun SocialSimApp(
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 ManageScreen(
+                                                    localDreamBridge = localDreamBridge,
                                                     onOpenCharacterCreator = { characterId ->
                                                         editingCharacterId =
                                                             characterId
