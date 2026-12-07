@@ -3,7 +3,6 @@ package com.socialsim.app.data.repository
 
 import android.content.Context
 import com.socialsim.app.data.AppDatabase
-import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.PostEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -69,7 +68,7 @@ class NotificationRepository(
                         ?: return@forEach
 
                     if (
-                        post.isDeleted ||
+                        !post.isNotificationRenderable() ||
                         post.authorAccountId != accountId
                     ) {
                         return@forEach
@@ -102,7 +101,7 @@ class NotificationRepository(
                         actorName = firstName,
                         actorUsername = firstActor?.username.orEmpty(),
                         message = message,
-                        preview = post.content,
+                        preview = post.notificationPreview(),
                         createdAt = newestLikes.firstOrNull()?.createdAt
                             ?: post.createdAt,
                         relatedPostId = postId
@@ -116,7 +115,7 @@ class NotificationRepository(
             posts.forEach { post ->
 
                 if (
-                    post.isDeleted ||
+                    !post.isNotificationRenderable() ||
                     post.authorAccountId == accountId ||
                     post.parentPostId.isNullOrBlank()
                 ) {
@@ -124,6 +123,7 @@ class NotificationRepository(
                 }
 
                 val parent = postsById[post.parentPostId]
+                    ?.takeIf { it.isNotificationRenderable() }
                     ?: return@forEach
 
                 val isReplyToYourContent =
@@ -174,7 +174,7 @@ class NotificationRepository(
                     actorName = actorName,
                     actorUsername = actor?.username.orEmpty(),
                     message = message,
-                    preview = post.content,
+                    preview = post.notificationPreview(),
                     createdAt = post.createdAt,
                     relatedPostId = post.id
                 )
@@ -188,7 +188,7 @@ class NotificationRepository(
                 posts.forEach { post ->
 
                     if (
-                        post.isDeleted ||
+                        !post.isNotificationRenderable() ||
                         post.authorAccountId == accountId ||
                         !post.parentPostId.isNullOrBlank()
                     ) {
@@ -213,7 +213,7 @@ class NotificationRepository(
                         actorName = actor?.displayName ?: "Someone",
                         actorUsername = actor?.username.orEmpty(),
                         message = "${actor?.displayName ?: "Someone"} mentioned you in a post",
-                        preview = post.content,
+                        preview = post.notificationPreview(),
                         createdAt = post.createdAt,
                         relatedPostId = post.id
                     )
@@ -228,6 +228,23 @@ class NotificationRepository(
                 .sortedByDescending { it.createdAt }
         }
     }
+}
+
+private fun PostEntity.isNotificationRenderable(): Boolean {
+    return !isDeleted &&
+        (
+            content.isNotBlank() ||
+                !mediaReferenceId.isNullOrBlank()
+            )
+}
+
+private fun PostEntity.notificationPreview(): String {
+    return content.takeIf { it.isNotBlank() }
+        ?: if (!mediaReferenceId.isNullOrBlank()) {
+            "Photo or GIF attachment"
+        } else {
+            ""
+        }
 }
 
 /**
