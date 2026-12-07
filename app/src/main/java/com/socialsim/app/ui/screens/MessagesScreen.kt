@@ -65,6 +65,7 @@ import com.socialsim.app.ui.components.CharacterPresenceIndicator
 import com.socialsim.app.ui.components.DirectMessageBubble
 import com.socialsim.app.ui.components.DirectMessageDateSeparator
 import com.socialsim.app.ui.components.UnreadCountBadge
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -434,6 +435,31 @@ private fun DirectMessagesContent(
     }
 
     val recipientIsTyping by typingFlow.collectAsState(initial = false)
+
+    val replyStatusFlow = remember(selectedConversationId, otherAccount?.id) {
+        val conversationId = selectedConversationId
+        val recipientId = otherAccount?.id
+        if (!conversationId.isNullOrBlank() && !recipientId.isNullOrBlank()) {
+            typingStore.observeStatus(conversationId, recipientId)
+        } else {
+            flowOf(null)
+        }
+    }
+    val recipientReplyStatus by replyStatusFlow.collectAsState(initial = null)
+
+    LaunchedEffect(recipientIsTyping, selectedConversationId, otherAccount?.id) {
+        if (recipientIsTyping) {
+            delay(61_000L)
+            typingStore.cleanExpiredEntries()
+        }
+    }
+
+    LaunchedEffect(recipientReplyStatus, selectedConversationId, otherAccount?.id) {
+        if (!recipientReplyStatus.isNullOrBlank()) {
+            delay(5 * 60_000L + 1_000L)
+            typingStore.cleanExpiredEntries()
+        }
+    }
 
     LaunchedEffect(selectedConversationId) {
         onConversationVisibilityChanged(selectedConversationId != null)
@@ -1077,7 +1103,7 @@ private fun DirectMessagesContent(
                 }
             }
 
-            if (recipientIsTyping) {
+            if (recipientIsTyping || !recipientReplyStatus.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1092,8 +1118,8 @@ private fun DirectMessagesContent(
                         style = MaterialTheme.typography.labelMedium
                     )
                     Text(
-                        text = "Typing...",
-                        color = MessagesAccentBlue,
+                        text = if (recipientIsTyping) "Typing..." else recipientReplyStatus.orEmpty(),
+                        color = if (recipientIsTyping) MessagesAccentBlue else MessagesSecondaryText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium
                     )
