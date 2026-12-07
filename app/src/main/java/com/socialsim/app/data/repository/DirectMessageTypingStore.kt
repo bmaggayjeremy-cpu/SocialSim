@@ -30,6 +30,9 @@ class DirectMessageTypingStore(context: Context) {
     private val activeTypingKey =
         stringSetPreferencesKey("active_typing_entries")
 
+    private val replyStatusKey =
+        stringSetPreferencesKey("active_reply_status_entries")
+
     companion object {
         private const val ENTRY_SEPARATOR = "|"
 
@@ -38,6 +41,7 @@ class DirectMessageTypingStore(context: Context) {
          * it can clear the entry in its finally block.
          */
         private const val TYPING_EXPIRATION_MILLIS = 60_000L
+        private const val STATUS_EXPIRATION_MILLIS = 5 * 60_000L
     }
 
     private fun entryPrefix(
@@ -80,6 +84,42 @@ class DirectMessageTypingStore(context: Context) {
                             now - timestamp in 0..TYPING_EXPIRATION_MILLIS
                     }
                 }
+        }
+    }
+
+    fun observeStatus(conversationId: String, accountId: String): Flow<String?> {
+        require(conversationId.isNotBlank())
+        require(accountId.isNotBlank())
+        val prefix = entryPrefix(conversationId, accountId)
+        return appContext.directMessageTypingDataStore.data.map { preferences ->
+            val now = System.currentTimeMillis()
+            preferences[replyStatusKey].orEmpty().mapNotNull { entry ->
+                if (!entry.startsWith(prefix)) null else {
+                    val payload = entry.removePrefix(prefix)
+                    val split = payload.indexOf(ENTRY_SEPARATOR)
+                    if (split <= 0) null else {
+                        val timestamp = payload.substring(0, split).toLongOrNull()
+                        val status = payload.substring(split + 1)
+                        if (timestamp != null && now - timestamp in 0..STATUS_EXPIRATION_MILLIS && status.isNotBlank()) timestamp to status else null
+                    }
+                }
+            }.maxByOrNull { it.first }?.second
+        }
+    }
+
+    suspend fun setStatus(conversationId: String, accountId: String, status: String?) {
+        require(conversationId.isNotBlank())
+        require(accountId.isNotBlank())
+        val prefix = entryPrefix(conversationId, accountId)
+        appContext.directMessageTypingDataStore.edit { preferences ->
+            val entries = preferences[replyStatusKey].orEmpty()
+                .filterNot { it.startsWith(prefix) }.toMutableSet()
+            if (!status.isNullOrBlank()) {
+                val safeStatus = status.replace(ENTRY_SEPARATOR, " ").replace("\n", " ").take(220)
+                entries.add(prefix + System.currentTimeMillis() + ENTRY_SEPARATOR + safeStatus)
+            }
+            if (entries.isEmpty()) preferences.remove(replyStatusKey)
+            else preferences[replyStatusKey] = entries
         }
     }
 
