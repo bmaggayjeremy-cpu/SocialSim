@@ -435,5 +435,8 @@ class PostRepository(
         )
 
         interactionDao.insertCommentAndUpdateCount(comment)
+
+        // Wake AI characters immediately after a human reply is saved.
+        LiveAutonomyRuntime.requestImmediateCycle()
     }
 }
