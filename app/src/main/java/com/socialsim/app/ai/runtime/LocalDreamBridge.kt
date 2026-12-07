@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -36,6 +38,8 @@ class LocalDreamBridge {
             "SocialSim connection test"
     }
 
+    private val healthCheckMutex = Mutex()
+
     private val mutableStatus =
         MutableStateFlow(LocalDreamStatus())
 
@@ -51,7 +55,8 @@ class LocalDreamBridge {
      * versions may return different token-information formats.
      */
     suspend fun checkHealth(): Boolean =
-        withContext(Dispatchers.IO) {
+        healthCheckMutex.withLock {
+            withContext(Dispatchers.IO) {
 
             val baseUrls = listOf(
                 PRIMARY_BASE_URL,
@@ -156,6 +161,7 @@ class LocalDreamBridge {
             )
 
             false
+            }
         }
 
     /**
