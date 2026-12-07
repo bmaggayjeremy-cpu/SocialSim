@@ -684,8 +684,13 @@ private fun AccountTimeline(
         .postsForAccount(account.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val posts = allPosts.filter {
-        it.parentPostId == null
+    val posts = allPosts.filter { post ->
+        post.parentPostId == null &&
+            !post.isDeleted &&
+            (
+                post.content.isNotBlank() ||
+                    !post.mediaReferenceId.isNullOrBlank()
+                )
     }
 
     if (posts.isEmpty()) {
@@ -768,15 +773,27 @@ private fun ProfilePostRow(
             }
         }
 
-        Text(
-            text = post.content,
-            color = Color.White,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(
-                start = 52.dp,
-                top = 9.dp
+        if (post.content.isNotBlank()) {
+            Text(
+                text = post.content,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(
+                    start = 52.dp,
+                    top = 9.dp
+                )
             )
-        )
+        } else if (!post.mediaReferenceId.isNullOrBlank()) {
+            Text(
+                text = "Photo or GIF attachment",
+                color = Color(0xFF71767B),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(
+                    start = 52.dp,
+                    top = 9.dp
+                )
+            )
+        }
     }
 
     HorizontalDivider(
