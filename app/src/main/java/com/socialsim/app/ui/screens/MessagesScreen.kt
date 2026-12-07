@@ -1,4 +1,3 @@
-
 package com.socialsim.app.ui.screens
 
 import androidx.compose.foundation.background
@@ -174,7 +173,7 @@ private fun MessagesSectionTab(
 
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .widthForMessagesTab()
                 .height(3.dp)
                 .background(
                     color = if (selected) MessagesAccentBlue else Color.Transparent,
@@ -183,6 +182,9 @@ private fun MessagesSectionTab(
         )
     }
 }
+
+private fun Modifier.widthForMessagesTab(): Modifier =
+    this.then(Modifier.fillMaxWidth())
 
 @Composable
 private fun DirectMessagesContent(
@@ -398,8 +400,7 @@ private fun DirectMessagesContent(
         onInvitationFormChange(false)
         statusMessage = ""
     }
-
-    LaunchedEffect(selectedConversationId, selectedAccountId) {
+        LaunchedEffect(selectedConversationId, selectedAccountId) {
         val conversationId = selectedConversationId
         val accountId = selectedAccountId
 
@@ -797,9 +798,7 @@ private fun DirectMessagesContent(
                     Text(
                         text = otherAccount?.let { "@${it.username}" } ?: "",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MessagesSecondaryText,
-                        maxLines = 1,
-
+                        color = MessagesSecondaryText,                         maxLines = 1
                     )
                 }
 
@@ -1193,65 +1192,9 @@ private fun NewDirectMessageCard(
                         it.id == selectedRecipientId
                     }
                     Text(
-                        recipient?.let {
+                        text = recipient?.let {
                             "${it.displayName}  @${it.username}"
-                        } ?: "Choose an account"
-                    )
-
-@Composable
-private fun NewDirectMessageCard(
-    recipients: List<AccountEntity>,
-    selectedRecipientId: String,
-    recipientMenuExpanded: Boolean,
-    onRecipientMenuExpandedChange: (Boolean) -> Unit,
-    onRecipientSelected: (String) -> Unit,
-    onCancel: () -> Unit,
-    onOpenConversation: () -> Unit,
-    enabled: Boolean
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MessagesInputSurface),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "New message",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Cancel",
-                    modifier = Modifier.clickable(onClick = onCancel),
-                    color = MessagesAccentBlue,
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-
-            Box {
-                OutlinedButton(
-                    onClick = {
-                        onRecipientMenuExpandedChange(true)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = enabled
-                ) {
-                    val recipient = recipients.firstOrNull {
-                        it.id == selectedRecipientId
-                    }
-                    Text(
-                        recipient?.let {
-                            "${it.displayName}  @${it.username}"
-                        } ?: "Choose an account"
+                        } ?: "Choose a recipient"
                     )
                 }
 
@@ -1265,9 +1208,12 @@ private fun NewDirectMessageCard(
                         DropdownMenuItem(
                             text = {
                                 Column {
-                                    Text(account.displayName)
                                     Text(
-                                        "@${account.username} · ${account.accountType}",
+                                        text = account.displayName,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "@${account.username}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MessagesSecondaryText
                                     )
@@ -1283,15 +1229,14 @@ private fun NewDirectMessageCard(
 
             Button(
                 onClick = onOpenConversation,
-                enabled = enabled && selectedRecipientId.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled && selectedRecipientId.isNotBlank()
             ) {
                 Text("Open conversation")
             }
         }
     }
 }
-
 @Composable
 private fun SuggestedAccountCard(
     account: AccountEntity,
