@@ -444,7 +444,7 @@ object LiveAutonomyRuntime {
 
                     // Do not show Typing unless the assigned local model is usable.
                     if (readiness !is AIModelReadiness.Ready) {
-                        typingStore.setStatus(conversationId, aiAccountId, "🫥 Not connected: ${readiness.reason}")
+                        typingStore.setStatus(conversationId, aiAccountId, "🫥 Not connected: ${(readiness as? AIModelReadiness.NotConnected)?.reason ?: "The assigned local model is not ready."}")
                         return@launch
                     }
                     typingStore.setStatus(conversationId, aiAccountId, "Queued for local AI reply...")
@@ -594,7 +594,7 @@ object LiveAutonomyRuntime {
                 )
 
                 if (readiness !is AIModelReadiness.Ready) {
-                    typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "🫥 Not connected: ${readiness.reason}")
+                    typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "🫥 Not connected: ${(readiness as? AIModelReadiness.NotConnected)?.reason ?: "The assigned local model is not ready."}")
                     return
                 }
                 typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "Preparing your reply...")
