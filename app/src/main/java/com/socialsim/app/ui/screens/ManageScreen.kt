@@ -61,6 +61,7 @@ import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.CharacterRepository
 import com.socialsim.app.ui.components.ManageLockerCard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -204,11 +205,13 @@ fun ManageScreen(
     LaunchedEffect(assignments, requiredRoles) {
         val updatedReadiness = mutableMapOf<ModelRole, AIModelReadiness>()
         for (role in requiredRoles) {
-            updatedReadiness[role] = AIModelReadiness.inspect(
-                context = context,
-                assignmentStore = assignmentStore,
-                role = role
-            )
+            updatedReadiness[role] = withContext(NonCancellable) {
+                AIModelReadiness.inspect(
+                    context = context.applicationContext,
+                    assignmentStore = assignmentStore,
+                    role = role
+                )
+            }
         }
         readinessResults = updatedReadiness
     }
