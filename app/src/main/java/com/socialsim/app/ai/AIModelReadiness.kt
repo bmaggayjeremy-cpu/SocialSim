@@ -132,6 +132,25 @@ sealed interface AIModelReadiness {
                 )
             }
 
+            val generationError = try {
+                AIModelGenerationProbe.verify(
+                    context = appContext,
+                    assignmentStore = assignmentStore,
+                    role = role,
+                    expectedAssignment = assignment
+                )
+            } catch (exception: Exception) {
+                exception.message
+                    ?: "The assigned model could not complete its generation test."
+            }
+
+            if (generationError != null) {
+                return NotConnected(
+                    role = role,
+                    reason = generationError
+                )
+            }
+
             return Ready(
                 role = role,
                 modelName = assignment.displayName
