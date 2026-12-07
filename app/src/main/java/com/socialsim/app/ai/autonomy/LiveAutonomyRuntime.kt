@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 /**
@@ -41,6 +42,10 @@ import kotlin.random.Random
  *
  * All model work goes through LlamaModelSwapper. Its process-wide
  * native model lock serializes access to the local llama.cpp runtime.
+ *
+ * Global Autonomy becoming enabled starts the first foreground
+ * cycle immediately. New-post requests are queued instead of being
+ * discarded when a cycle is already running.
  */
 object LiveAutonomyRuntime {
 
@@ -120,11 +125,18 @@ object LiveAutonomyRuntime {
     }
 
     /**
-     * Called by HomeScreen when the user manually refreshes.
-     * The request is ignored while an autonomy cycle is already running.
+     * Requests an immediate foreground autonomy pass.
+     *
+     * Set mediaPostPublished when the newly published post contains
+     * an image or video. The request is queued even if a cycle is
+     * currently running.
      */
-    fun requestImmediateCycle() {
-        activeSession?.requestImmediateCycle()
+    fun requestImmediateCycle(
+        mediaPostPublished: Boolean = false
+    ) {
+        activeSession?.requestImmediateCycle(
+            mediaPostPublished = mediaPostPublished
+        )
     }
 
     /**
@@ -201,6 +213,12 @@ object LiveAutonomyRuntime {
                 modelSwapper = modelSwapper
             )
 
+        private val mediaReactionEngine =
+            MediaAwarePostReactionEngine(
+                database = database,
+                modelSwapper = modelSwapper
+            )
+
         private val scope =
             CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -208,6 +226,12 @@ object LiveAutonomyRuntime {
             Channel<Unit>(Channel.CONFLATED)
 
         private val cycleMutex = Mutex()
+
+        private val pendingImmediateCycle =
+            AtomicBoolean(false)
+
+        private val pendingMediaPostReaction =
+            AtomicBoolean(false)
 
         private val dmChannels =
             mutableMapOf<String, Channel<DmTrigger>>()
@@ -283,9 +307,14 @@ object LiveAutonomyRuntime {
             }
         }
 
-        fun requestImmediateCycle() {
-            if (cycleMutex.isLocked) return
-
+        /**
+         * Keeps a wake request pending until the foreground loop can
+         * actually run it. A request received during a busy cycle is
+         * retained by the conflated channel for the next pass.
+         */
+        fun requestImmediateCycle(
+            mediaPostPublished: Boolean
+        ) {
             scope.launch {
                 val enabled = try {
                     settingsStore.settings.first().isEnabled
@@ -293,9 +322,17 @@ object LiveAutonomyRuntime {
                     false
                 }
 
-                if (enabled && !cycleMutex.isLocked) {
-                    refreshRequests.trySend(Unit)
+                if (!enabled) {
+                    return@launch
                 }
+
+                pendingImmediateCycle.set(true)
+
+                if (mediaPostPublished) {
+                    pendingMediaPostReaction.set(true)
+                }
+
+                refreshRequests.trySend(Unit)
             }
         }
 
@@ -491,8 +528,7 @@ object LiveAutonomyRuntime {
             return queuedOrProcessing ||
                 modelSwapper.hasPendingDirectMessageRequests()
         }
-
-        private suspend fun processDmTrigger(
+                private suspend fun processDmTrigger(
             characterId: String,
             trigger: DmTrigger
         ) {
@@ -641,17 +677,22 @@ object LiveAutonomyRuntime {
             }
         }
 
+        /**
+         * Runs one foreground autonomy pass.
+         *
+         * New-post wake requests are retained by refreshRequests while
+         * another cycle is running. A media-post wake also runs the
+         * media-specific reaction engine for eligible characters.
+         *
+         * Incoming human DMs are given priority over ordinary social
+         * actions so a foreground pass does not leave them waiting
+         * behind repeated feed activity.
+         */
         private suspend fun runOneCycle() {
             cycleMutex.withLock {
                 try {
                     val settings = settingsStore.settings.first()
                     if (!settings.isEnabled) return@withLock
-
-                    // Yield before starting new autonomy work when a human DM
-                    // is queued, being processed, or waiting for the native model.
-                    if (hasPendingDmWork()) {
-                        return@withLock
-                    }
 
                     val assignments =
                         assignmentStore.assignments.first()
@@ -690,14 +731,139 @@ object LiveAutonomyRuntime {
                         eligible.add(character)
                     }
 
-                    val character = chooseCharacter(eligible)
-                        ?: return@withLock
+                    if (eligible.isEmpty()) {
+                        pendingImmediateCycle.set(false)
+                        pendingMediaPostReaction.set(false)
+                        return@withLock
+                    }
+
+                    /*
+                     * Process pending human DMs before ordinary actions.
+                     * Each character's reply engine searches all of that
+                     * character's conversations for unanswered messages.
+                     */
+                    for (character in eligible) {
+                        if (!settingsStore.settings.first().isEnabled) {
+                            return@withLock
+                        }
+
+                        if (hasPendingDmWork()) {
+                            return@withLock
+                        }
+
+                        try {
+                            replyPendingMessages(character.id)
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (_: Exception) {
+                            // A failed reply for one character must not
+                            // prevent other characters from being checked.
+                        }
+                    }
+
+                    /*
+                     * A DM may have arrived during the sweep. Let its
+                     * dedicated actor finish before starting feed work.
+                     */
+                    if (hasPendingDmWork()) {
+                        return@withLock
+                    }
 
                     if (!settingsStore.settings.first().isEnabled) {
                         return@withLock
                     }
 
-                    // Recheck immediately before entering model generation.
+                    /*
+                     * Media-only posts need a dedicated reaction pass.
+                     * The normal action engine also sees public posts,
+                     * but this pass specifically validates and reacts
+                     * to eligible image/video attachments.
+                     */
+                    if (pendingMediaPostReaction.getAndSet(false)) {
+                        for (character in eligible) {
+                            if (!settingsStore.settings.first().isEnabled) {
+                                return@withLock
+                            }
+
+                            if (hasPendingDmWork()) {
+                                pendingMediaPostReaction.set(true)
+                                return@withLock
+                            }
+
+                            val latestCharacter =
+                                database.characterDao()
+                                    .getById(character.id)
+
+                            if (
+                                latestCharacter == null ||
+                                !latestCharacter.isActive ||
+                                latestCharacter.isPaused ||
+                                !settingsStore
+                                    .characterAutonomyEnabled(character.id)
+                                    .first()
+                            ) {
+                                continue
+                            }
+
+                            if (
+                                presenceStore.refreshPresence(character.id) ==
+                                CharacterPresence.OFFLINE
+                            ) {
+                                continue
+                            }
+
+                            try {
+                                mediaReactionEngine
+                                    .reactToRelevantMediaPost(character.id)
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (_: Exception) {
+                                // Continue to the next eligible character.
+                            }
+                        }
+                    }
+
+                    if (!settingsStore.settings.first().isEnabled) {
+                        return@withLock
+                    }
+
+                    if (hasPendingDmWork()) {
+                        return@withLock
+                    }
+
+                    /*
+                     * The ordinary action engine chooses among likes,
+                     * comments, posts, and other supported social actions.
+                     * One action per pass keeps foreground model use bounded.
+                     */
+                    val character = chooseCharacter(eligible)
+                        ?: return@withLock
+
+                    val latestCharacter =
+                        database.characterDao().getById(character.id)
+
+                    if (
+                        latestCharacter == null ||
+                        !latestCharacter.isActive ||
+                        latestCharacter.isPaused ||
+                        !settingsStore
+                            .characterAutonomyEnabled(character.id)
+                            .first()
+                    ) {
+                        return@withLock
+                    }
+
+                    if (
+                        presenceStore.refreshPresence(character.id) ==
+                        CharacterPresence.OFFLINE
+                    ) {
+                        return@withLock
+                    }
+
+                    if (!settingsStore.settings.first().isEnabled) {
+                        return@withLock
+                    }
+
                     if (hasPendingDmWork()) {
                         return@withLock
                     }
@@ -727,17 +893,13 @@ object LiveAutonomyRuntime {
                     }
 
                     /*
-                     * A human DM may have arrived while native autonomy
-                     * generation was finishing. Yield before more work.
+                     * Process any new human DM before marking the
+                     * character temporarily Away.
                      */
                     if (hasPendingDmWork()) {
                         return@withLock
                     }
 
-                    /*
-                     * Process pending incoming DMs before setting the
-                     * temporary Away period for the completed activity.
-                     */
                     replyPendingMessages(character.id)
 
                     if (
@@ -781,6 +943,8 @@ object LiveAutonomyRuntime {
                         }
                     }
 
+                    pendingImmediateCycle.set(false)
+
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (_: Exception) {
@@ -788,8 +952,7 @@ object LiveAutonomyRuntime {
                 }
             }
         }
-
-        private suspend fun replyPendingMessages(
+                private suspend fun replyPendingMessages(
             characterId: String
         ) {
             if (hasPendingDmWork()) {
