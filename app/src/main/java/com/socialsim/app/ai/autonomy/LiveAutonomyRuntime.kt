@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import com.socialsim.app.ai.AIModelReadiness
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
@@ -22,15 +23,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
@@ -230,6 +230,9 @@ object LiveAutonomyRuntime {
         private val pendingImmediateCycle =
             AtomicBoolean(false)
 
+        // Number of ordinary social actions requested by an OFF -> ON transition.
+        private val pendingActivationBurst = AtomicInteger(0)
+
         private val pendingMediaPostReaction =
             AtomicBoolean(false)
 
@@ -245,48 +248,62 @@ object LiveAutonomyRuntime {
         private val pendingDmCharacters =
             mutableSetOf<String>()
 
+        private var settingsJob: Job? = null
         private var loopJob: Job? = null
 
         fun start() {
+            /*
+             * Observe settings independently from the action loop.
+             * A settings emission must never cancel an active model call.
+             */
+            settingsJob = scope.launch {
+                var previousEnabled: Boolean? = null
+
+                settingsStore.settings.collect { settings ->
+                    if (settings.isEnabled && previousEnabled != true) {
+                        // A fresh activation starts with two or three feed actions.
+                        pendingActivationBurst.set(Random.nextInt(2, 4))
+                        refreshRequests.trySend(Unit)
+                    } else if (!settings.isEnabled) {
+                        pendingActivationBurst.set(0)
+                    }
+
+                    previousEnabled = settings.isEnabled
+                }
+            }
+
             loopJob = scope.launch {
-                settingsStore.settings.collectLatest { settings ->
+                var waitMillis = 0L
 
-                    // Global Autonomy is the master switch.
-                    if (!settings.isEnabled) {
-                        return@collectLatest
+                while (true) {
+                    if (waitMillis > 0L) {
+                        withTimeoutOrNull(waitMillis) {
+                            refreshRequests.receive()
+                        }
+                    } else {
+                        // Wait for the settings observer's initial ON event.
+                        refreshRequests.receive()
                     }
 
-                    // Run the first foreground cycle immediately.
-                    var waitMillis = 0L
-
-                    while (currentCoroutineContext().isActive) {
-
-                        if (waitMillis > 0L) {
-                            withTimeoutOrNull(waitMillis) {
-                                refreshRequests.receive()
-                            }
-                        } else {
-                            refreshRequests.tryReceive()
-                        }
-
-                        // Re-read the actual setting before every cycle.
-                        if (!settingsStore.settings.first().isEnabled) {
-                            break
-                        }
-
-                        runOneCycle()
-
-                        // The next cycle starts after a natural rolling delay.
-                        waitMillis = Random.nextLong(
-                            25_000L,
-                            45_001L
-                        )
+                    if (!settingsStore.settings.first().isEnabled) {
+                        waitMillis = 0L
+                        continue
                     }
+
+                    runOneCycle()
+
+                    // A queued wake-up interrupts this delay without cancelling a cycle.
+                    waitMillis = Random.nextLong(
+                        25_000L,
+                        45_001L
+                    )
                 }
             }
         }
 
         fun stop() {
+            settingsJob?.cancel()
+            settingsJob = null
             loopJob?.cancel()
             loopJob = null
 
@@ -416,12 +433,14 @@ object LiveAutonomyRuntime {
                         return@launch
                     }
 
-                    val role = modelRoleFor(character)
+                    val readiness = AIModelReadiness.inspectCharacter(
+                        context = appContext,
+                        assignmentStore = assignmentStore,
+                        character = character
+                    )
 
-                    // Do not show Typing unless the required model is assigned.
-                    if (
-                        assignmentStore.assignments.first()[role] == null
-                    ) {
+                    // Do not show Typing unless the assigned local model is usable.
+                    if (readiness !is AIModelReadiness.Ready) {
                         return@launch
                     }
 
@@ -566,11 +585,13 @@ object LiveAutonomyRuntime {
                     return
                 }
 
-                val role = modelRoleFor(character)
+                val readiness = AIModelReadiness.inspectCharacter(
+                    context = appContext,
+                    assignmentStore = assignmentStore,
+                    character = character
+                )
 
-                if (
-                    assignmentStore.assignments.first()[role] == null
-                ) {
+                if (readiness !is AIModelReadiness.Ready) {
                     return
                 }
 
@@ -694,11 +715,11 @@ object LiveAutonomyRuntime {
                     val settings = settingsStore.settings.first()
                     if (!settings.isEnabled) return@withLock
 
-                    val assignments =
-                        assignmentStore.assignments.first()
-
                     val allCharacters =
                         database.characterDao().getAll().first()
+
+                    val readinessByRole =
+                        mutableMapOf<ModelRole, AIModelReadiness>()
 
                     val eligible = mutableListOf<CharacterEntity>()
 
@@ -716,8 +737,14 @@ object LiveAutonomyRuntime {
                         }
 
                         val role = modelRoleFor(character)
+                        val readiness = readinessByRole[role]
+                            ?: AIModelReadiness.inspect(
+                                context = appContext,
+                                assignmentStore = assignmentStore,
+                                role = role
+                            ).also { readinessByRole[role] = it }
 
-                        if (assignments[role] == null) {
+                        if (readiness !is AIModelReadiness.Ready) {
                             continue
                         }
 
@@ -832,111 +859,120 @@ object LiveAutonomyRuntime {
                     }
 
                     /*
-                     * The ordinary action engine chooses among likes,
-                     * comments, posts, and other supported social actions.
-                     * One action per pass keeps foreground model use bounded.
+                     * A Global Autonomy activation consumes its queued
+                     * two-or-three-action burst in this first foreground pass.
+                     * Normal refreshes continue to perform one social action.
                      */
-                    val character = chooseCharacter(eligible)
-                        ?: return@withLock
+                    val actionCount =
+                        pendingActivationBurst.getAndSet(0).takeIf { it > 0 } ?: 1
 
-                    val latestCharacter =
-                        database.characterDao().getById(character.id)
+                    val actedCharacters = linkedMapOf<String, CharacterEntity>()
 
-                    if (
-                        latestCharacter == null ||
-                        !latestCharacter.isActive ||
-                        latestCharacter.isPaused ||
-                        !settingsStore
-                            .characterAutonomyEnabled(character.id)
-                            .first()
-                    ) {
-                        return@withLock
-                    }
+                    repeat(actionCount) {
+                        if (!settingsStore.settings.first().isEnabled) {
+                            return@withLock
+                        }
+                        if (hasPendingDmWork()) {
+                            return@withLock
+                        }
 
-                    if (
-                        presenceStore.refreshPresence(character.id) ==
-                        CharacterPresence.OFFLINE
-                    ) {
-                        return@withLock
-                    }
+                        val character = chooseCharacter(eligible)
+                            ?: return@repeat
 
-                    if (!settingsStore.settings.first().isEnabled) {
-                        return@withLock
-                    }
+                        val latestCharacter =
+                            database.characterDao().getById(character.id)
 
-                    if (hasPendingDmWork()) {
-                        return@withLock
-                    }
+                        if (
+                            latestCharacter == null ||
+                            !latestCharacter.isActive ||
+                            latestCharacter.isPaused ||
+                            !settingsStore.characterAutonomyEnabled(character.id).first()
+                        ) {
+                            return@repeat
+                        }
 
-                    val actionResult =
-                        actionEngine.performOneAction(character.id)
-                            .getOrNull()
+                        if (presenceStore.refreshPresence(character.id) == CharacterPresence.OFFLINE) {
+                            return@repeat
+                        }
 
-                    if (
-                        actionResult?.performed == true &&
-                        (
-                            actionResult.actionType == "POST" ||
-                            actionResult.actionType == "COMMENT"
+                        val latestReadiness = AIModelReadiness.inspectCharacter(
+                            context = appContext,
+                            assignmentStore = assignmentStore,
+                            character = latestCharacter
                         )
-                    ) {
-                        try {
-                            SocialNotificationManager.notifyCharacterActivity(
-                                characterName = character.displayName,
-                                activityType = actionResult.actionType,
-                                detail = actionResult.detail,
-                                notificationKey =
-                                    "${character.id}_${System.currentTimeMillis()}"
-                            )
-                        } catch (_: Exception) {
-                            // Notifications are supplementary to the feed action.
+                        if (latestReadiness !is AIModelReadiness.Ready) {
+                            return@repeat
+                        }
+
+                        if (!settingsStore.settings.first().isEnabled || hasPendingDmWork()) {
+                            return@withLock
+                        }
+
+                        val actionResult =
+                            actionEngine.performOneAction(character.id).getOrNull()
+
+                        if (actionResult?.performed == true) {
+                            actedCharacters[character.id] = character
+                            if (
+                                actionResult.actionType == "POST" ||
+                                actionResult.actionType == "COMMENT"
+                            ) {
+                                try {
+                                    SocialNotificationManager.notifyCharacterActivity(
+                                        characterName = character.displayName,
+                                        activityType = actionResult.actionType,
+                                        detail = actionResult.detail,
+                                        notificationKey = "${character.id}_${System.currentTimeMillis()}"
+                                    )
+                                } catch (_: Exception) {
+                                    // Notifications are supplementary to the feed action.
+                                }
+                            }
                         }
                     }
 
                     /*
-                     * Process any new human DM before marking the
-                     * character temporarily Away.
+                     * Preserve DM priority after the action burst. Presence
+                     * changes only after all burst actions, allowing a burst
+                     * even when only one character is eligible.
                      */
-                    if (hasPendingDmWork()) {
-                        return@withLock
-                    }
-
-                    replyPendingMessages(character.id)
-
-                    if (
-                        !hasPendingDmWork() &&
-                        settingsStore.settings.first().isEnabled &&
-                        Random.nextInt(100) < 20
-                    ) {
-                        try {
-                            val reposted =
-                                repostEngine.tryRepost(character.id)
-
-                            if (reposted) {
-                                try {
-                                    SocialNotificationManager.notifyCharacterActivity(
-                                        characterName = character.displayName,
-                                        activityType = "REPOST",
-                                        detail = "Reposted a public post.",
-                                        notificationKey =
-                                            "${character.id}_repost_${System.currentTimeMillis()}"
-                                    )
-                                } catch (_: Exception) {
-                                    // Ignore notification failures.
-                                }
-                            }
-                        } catch (exception: CancellationException) {
-                            throw exception
-                        } catch (_: Exception) {
-                            // A repost failure does not invalidate other actions.
+                    for (character in actedCharacters.values) {
+                        if (hasPendingDmWork() || !settingsStore.settings.first().isEnabled) {
+                            return@withLock
                         }
-                    }
 
-                    if (actionResult?.performed == true) {
+                        replyPendingMessages(character.id)
+
+                        if (
+                            !hasPendingDmWork() &&
+                            settingsStore.settings.first().isEnabled &&
+                            Random.nextInt(100) < 20
+                        ) {
+                            try {
+                                val reposted = repostEngine.tryRepost(character.id)
+                                if (reposted) {
+                                    try {
+                                        SocialNotificationManager.notifyCharacterActivity(
+                                            characterName = character.displayName,
+                                            activityType = "REPOST",
+                                            detail = "Reposted a public post.",
+                                            notificationKey = "${character.id}_repost_${System.currentTimeMillis()}"
+                                        )
+                                    } catch (_: Exception) {
+                                        // Ignore notification failures.
+                                    }
+                                }
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (_: Exception) {
+                                // A repost failure does not invalidate other actions.
+                            }
+                        }
+
                         try {
                             presenceStore.setAwayUntil(
                                 characterId = character.id,
-                                untilEpochMillis =
-                                    System.currentTimeMillis() + 2L * 60_000L
+                                untilEpochMillis = System.currentTimeMillis() + 2L * 60_000L
                             )
                         } catch (_: Exception) {
                             // Presence is independent of the completed feed action.
