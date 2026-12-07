@@ -45,6 +45,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.socialsim.app.ai.AIModelReadiness
 import com.socialsim.app.ai.autonomy.AutonomyWorker
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.model.ModelFileInfo
@@ -149,6 +150,10 @@ fun ManageScreen(
         mutableStateOf<Map<ModelRole, ModelFileInfo>>(emptyMap())
     }
 
+    var readinessResults by remember {
+        mutableStateOf<Map<ModelRole, AIModelReadiness>>(emptyMap())
+    }
+
     var pickerMessage by remember {
         mutableStateOf<String?>(null)
     }
@@ -172,8 +177,7 @@ fun ManageScreen(
     )
 
     val allRequiredModelsReady = requiredRoles.all { role ->
-        assignments.containsKey(role) &&
-            validationResults[role]?.isValidGguf == true
+        readinessResults[role] is AIModelReadiness.Ready
     }
 
     LaunchedEffect(assignments) {
@@ -198,6 +202,18 @@ fun ManageScreen(
         validationResults = updatedResults
     }
 
+    LaunchedEffect(assignments, requiredRoles) {
+        val updatedReadiness = mutableMapOf<ModelRole, AIModelReadiness>()
+        for (role in requiredRoles) {
+            updatedReadiness[role] = AIModelReadiness.inspect(
+                context = context,
+                assignmentStore = assignmentStore,
+                role = role
+            )
+        }
+        readinessResults = updatedReadiness
+    }
+
     LaunchedEffect(localDream) {
         while (true) {
             localDream.checkHealth()
@@ -208,7 +224,11 @@ fun ManageScreen(
     LaunchedEffect(manualCycleRunning) {
         if (!manualCycleRunning) return@LaunchedEffect
 
-        while (manualCycleRunning) {
+        var pollAttempts = 0
+        var missingWorkInfoAttempts = 0
+        val maximumPollAttempts = 160
+
+        while (manualCycleRunning && pollAttempts < maximumPollAttempts) {
             try {
                 val workInfos = withContext(Dispatchers.IO) {
                     workManager
@@ -222,8 +242,14 @@ fun ManageScreen(
 
                 when (workInfo?.state) {
                     null -> {
+                        missingWorkInfoAttempts++
                         manualCycleMessage =
-                            "Waiting for the manual autonomy cycle to start."
+                            "Checking WorkManager for the submitted cycle..."
+                        if (missingWorkInfoAttempts >= 8) {
+                            manualCycleMessage =
+                                "WorkManager did not register the manual cycle. The spinner was stopped; please try again."
+                            manualCycleRunning = false
+                        }
                     }
 
                     WorkInfo.State.ENQUEUED -> {
@@ -233,7 +259,7 @@ fun ManageScreen(
 
                     WorkInfo.State.BLOCKED -> {
                         manualCycleMessage =
-                            "Waiting for another WorkManager task to finish."
+                            "Queued — waiting for another WorkManager task to finish."
                     }
 
                     WorkInfo.State.RUNNING -> {
@@ -243,76 +269,72 @@ fun ManageScreen(
 
                     WorkInfo.State.SUCCEEDED -> {
                         val output = workInfo.outputData
-                        val autonomyEnabled = output.getBoolean(
-                            "autonomy_enabled",
-                            true
-                        )
-                        val actionsAttempted = output.getInt(
-                            "actions_attempted",
-                            0
-                        )
-                        val actionsSucceeded = output.getInt(
-                            "actions_succeeded",
-                            0
-                        )
-                        val repliesSaved = output.getInt(
-                            "dm_replies_saved",
-                            0
-                        )
-                        val dmReactionsSaved = output.getInt(
-                            "dm_reactions_saved",
-                            0
-                        )
-                        val mediaReactionsSaved = output.getInt(
-                            "media_reactions_saved",
-                            0
-                        )
+                        val autonomyEnabled = output.getBoolean("autonomy_enabled", true)
+                        val actionsAttempted = output.getInt("actions_attempted", 0)
+                        val actionsSucceeded = output.getInt("actions_succeeded", 0)
+                        val repliesSaved = output.getInt("dm_replies_saved", 0)
+                        val dmReactionsSaved = output.getInt("dm_reactions_saved", 0)
+                        val mediaReactionsSaved = output.getInt("media_reactions_saved", 0)
+                        val readinessErrors = output.getString("readiness_errors")
 
-                        manualCycleMessage = if (!autonomyEnabled) {
-                            "Cycle stopped because Global Autonomy was disabled. No scheduled checkpoint was advanced."
-                        } else {
-                            buildString {
+                        manualCycleMessage = when {
+                            !autonomyEnabled ->
+                                "Cycle stopped because Global Autonomy was disabled. No scheduled checkpoint was advanced."
+                            actionsAttempted == 0 && !readinessErrors.isNullOrBlank() ->
+                                "Cycle finished without social actions. Model readiness needs attention:\n$readinessErrors"
+                            actionsAttempted == 0 ->
+                                "Cycle finished, but no eligible characters or actions were available. Check character autonomy, presence, and assigned models."
+                            else -> buildString {
                                 appendLine("Manual cycle completed.")
-                                appendLine(
-                                    "Actions attempted: $actionsAttempted"
-                                )
-                                appendLine(
-                                    "Actions succeeded: $actionsSucceeded"
-                                )
-                                appendLine(
-                                    "DM replies saved: $repliesSaved"
-                                )
-                                appendLine(
-                                    "DM reactions saved: $dmReactionsSaved"
-                                )
-                                append(
-                                    "Media reactions saved: $mediaReactionsSaved"
-                                )
+                                appendLine("Actions attempted: $actionsAttempted")
+                                appendLine("Actions succeeded: $actionsSucceeded")
+                                appendLine("DM replies saved: $repliesSaved")
+                                appendLine("DM reactions saved: $dmReactionsSaved")
+                                append("Media reactions saved: $mediaReactionsSaved")
+                                if (!readinessErrors.isNullOrBlank()) {
+                                    appendLine()
+                                    appendLine()
+                                    append("Model readiness notes:\n$readinessErrors")
+                                }
                             }
                         }
-
                         manualCycleRunning = false
                     }
 
                     WorkInfo.State.FAILED -> {
-                        manualCycleMessage =
-                            "The manual autonomy cycle failed. Please check the build/runtime logs before trying again."
+                        val output = workInfo.outputData
+                        val reason = output.getString("error_message")
+                            ?: output.getString("readiness_errors")
+                        manualCycleMessage = if (!reason.isNullOrBlank()) {
+                            "The manual autonomy cycle failed: $reason"
+                        } else {
+                            "The manual autonomy cycle failed after ${workInfo.runAttemptCount} attempt(s). Check model readiness and runtime status, then try again."
+                        }
                         manualCycleRunning = false
                     }
 
                     WorkInfo.State.CANCELLED -> {
                         manualCycleMessage =
-                            "The manual autonomy cycle was cancelled."
+                            "The manual autonomy cycle was cancelled by WorkManager."
                         manualCycleRunning = false
                     }
                 }
             } catch (exception: Exception) {
                 manualCycleMessage = exception.message
-                    ?: "Could not read the manual autonomy cycle status."
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "Could not read manual-cycle status: $it" }
+                    ?: "Could not read the manual-cycle status. The spinner was stopped; you can safely try again."
                 manualCycleRunning = false
             }
 
+            pollAttempts++
             if (manualCycleRunning) delay(750L)
+        }
+
+        if (manualCycleRunning) {
+            manualCycleMessage =
+                "The manual cycle is taking longer than expected. Status polling was stopped so the spinner cannot remain stuck. The worker may still finish in the background."
+            manualCycleRunning = false
         }
     }
 
@@ -444,6 +466,7 @@ fun ManageScreen(
                     autonomySettings = autonomySettings,
                     allRequiredModelsReady = allRequiredModelsReady,
                     requiredRoles = requiredRoles,
+                    readinessResults = readinessResults,
                     assignments = assignments,
                     validationResults = validationResults,
                     runtimeState = runtimeStatus.state,
@@ -860,6 +883,7 @@ private fun AutonomyLocker(
     autonomySettings: AutonomySettings,
     allRequiredModelsReady: Boolean,
     requiredRoles: List<ModelRole>,
+    readinessResults: Map<ModelRole, AIModelReadiness>,
     assignments: Map<ModelRole, *>,
     validationResults: Map<ModelRole, ModelFileInfo>,
     runtimeState: LlamaRuntimeState,
@@ -900,22 +924,35 @@ private fun AutonomyLocker(
 
                 if (allRequiredModelsReady) {
                     Text(
-                        text = "READY — all three required GGUF files passed validation.",
+                        text = "READY — all required social models and the local inference provider passed readiness checks.",
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else {
                     Text(
-                        text = "Waiting for all required GGUF models to be assigned and validated.",
+                        text = "Setup needed — review the specific model issue(s) below. Global Autonomy and manual cycles remain gated until the required social models are ready.",
                         color = MaterialTheme.colorScheme.error
                     )
                 }
 
                 requiredRoles.forEach { role ->
-                    val ready = validationResults[role]?.isValidGguf == true
+                    val readiness = readinessResults[role]
+                    val ready = readiness is AIModelReadiness.Ready
+                    val detail = when (readiness) {
+                        is AIModelReadiness.Ready ->
+                            "READY — ${readiness.modelName}; local provider available."
+                        is AIModelReadiness.NotConnected ->
+                            "NOT READY — ${readiness.reason}"
+                        null -> "CHECKING — validating assignment, GGUF file, and local provider..."
+                    }
 
                     Text(
-                        text = "${if (ready) "✓" else "○"} ${role.displayName}",
-                        style = MaterialTheme.typography.bodyMedium
+                        text = "${if (ready) "✓" else "○"} ${role.displayName}: $detail",
+                        color = if (ready) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
 
