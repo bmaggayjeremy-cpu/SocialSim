@@ -1,6 +1,8 @@
+
 package com.socialsim.app.ui.screens
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.socialsim.app.data.AppDatabase
+import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.repository.NotificationRepository
 import com.socialsim.app.data.repository.SocialNotificationItem
 import com.socialsim.app.data.repository.SocialNotificationMuteStore
@@ -40,7 +43,8 @@ fun NotificationsScreen(
     accountHandle: String,
     repository: NotificationRepository,
     onBack: () -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onOpenPost: (String) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -74,6 +78,19 @@ fun NotificationsScreen(
         .collectAsStateWithLifecycle(
             initialValue = emptyList()
         )
+
+    /*
+     * The live timeline contains only non-archived posts.
+     * Using it here prevents stale notification data from making
+     * deleted, archived, or missing posts appear clickable.
+     */
+    val availablePosts by database.postDao()
+        .getTimeline()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val postsById = remember(availablePosts) {
+        availablePosts.associateBy { it.id }
+    }
 
     var isMuted by remember(context) {
         mutableStateOf(
@@ -184,9 +201,15 @@ fun NotificationsScreen(
                     items = notifications,
                     key = { it.id }
                 ) { notification ->
+                    val relatedPost = notification.relatedPostId
+                        .takeIf { it.isNotBlank() }
+                        ?.let { postsById[it] }
+
                     NotificationRow(
                         notification = notification,
-                        onOpenProfile = onOpenProfile
+                        relatedPost = relatedPost,
+                        onOpenProfile = onOpenProfile,
+                        onOpenPost = onOpenPost
                     )
                 }
             }
@@ -197,7 +220,9 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationRow(
     notification: SocialNotificationItem,
-    onOpenProfile: (String) -> Unit
+    relatedPost: PostEntity?,
+    onOpenProfile: (String) -> Unit,
+    onOpenPost: (String) -> Unit
 ) {
     val symbol = when (notification.type) {
         "LIKE" -> "♥"
@@ -205,10 +230,33 @@ private fun NotificationRow(
         else -> "↩"
     }
 
+    val hasValidRelatedPost = relatedPost != null &&
+        !relatedPost.isDeleted &&
+        (
+            relatedPost.content.isNotBlank() ||
+                !relatedPost.mediaReferenceId.isNullOrBlank()
+            )
+
+    val postPreview = relatedPost?.let { post ->
+        when {
+            post.content.isNotBlank() -> post.content
+            !post.mediaReferenceId.isNullOrBlank() ->
+                "Photo or GIF attachment"
+            else -> ""
+        }
+    }.orEmpty()
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
+            .clickable(
+                enabled = hasValidRelatedPost
+            ) {
+                relatedPost?.id
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let(onOpenPost)
+            }
     ) {
         Column(
             modifier = Modifier.padding(14.dp)
@@ -246,15 +294,25 @@ private fun NotificationRow(
                 }
             }
 
-            if (notification.preview.isNotBlank()) {
+            if (postPreview.isNotBlank()) {
                 Text(
-                    text = notification.preview,
+                    text = postPreview,
                     modifier = Modifier.padding(
                         start = 32.dp,
                         top = 8.dp
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
+                )
+            } else if (!notification.relatedPostId.isBlank()) {
+                Text(
+                    text = "This post is no longer available.",
+                    modifier = Modifier.padding(
+                        start = 32.dp,
+                        top = 8.dp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
 
@@ -273,4 +331,4 @@ private fun NotificationRow(
             }
         }
     }
-} 
+}
