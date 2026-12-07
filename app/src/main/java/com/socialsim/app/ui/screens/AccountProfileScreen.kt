@@ -33,12 +33,14 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,7 +114,10 @@ fun AccountProfileScreen(
     }
 
     val appearanceRepository = remember(context, database) {
-        ProfileAppearanceRepository(context.applicationContext, database)
+        ProfileAppearanceRepository(
+            context.applicationContext,
+            database
+        )
     }
 
     val presenceStore = remember(context) {
@@ -190,8 +195,9 @@ fun AccountProfileScreen(
         }
     }
 
-    val isHumanProfile = account?.accountType.equals("MAIN", true) ||
-        account?.accountType.equals("ALT", true)
+    val isHumanProfile =
+        account?.accountType.equals("MAIN", true) ||
+            account?.accountType.equals("ALT", true)
 
     var banner by remember(accountId) {
         mutableStateOf<ProfileBanner?>(null)
@@ -238,6 +244,52 @@ fun AccountProfileScreen(
         }
     }
 
+    var showEditProfileDialog by rememberSaveable(accountId) {
+        mutableStateOf(false)
+    }
+
+    var editDisplayName by rememberSaveable(accountId) {
+        mutableStateOf("")
+    }
+
+    var editBio by rememberSaveable(accountId) {
+        mutableStateOf("")
+    }
+
+    var selectedAvatarUri by remember(accountId) {
+        mutableStateOf<Uri?>(null)
+    }
+
+    var selectedBannerUri by remember(accountId) {
+        mutableStateOf<Uri?>(null)
+    }
+
+    var isSavingProfile by remember(accountId) {
+        mutableStateOf(false)
+    }
+
+    var editProfileMessage by remember(accountId) {
+        mutableStateOf<String?>(null)
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            selectedAvatarUri = selectedUri
+            editProfileMessage = null
+        }
+    }
+
+    val editBannerPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            selectedBannerUri = selectedUri
+            editProfileMessage = null
+        }
+    }
+
     var selectedTab by rememberSaveable(accountId) {
         mutableStateOf(AccountProfileTab.POSTS)
     }
@@ -251,6 +303,7 @@ fun AccountProfileScreen(
     }
 
     val isOwnProfile = accountId == activeAccountId
+    val canEditOwnProfile = isOwnProfile && isHumanProfile
     val isFollowing = accountId in followingIds
 
     val displayName = linkedCharacter?.displayName
@@ -372,7 +425,7 @@ fun AccountProfileScreen(
                         banner = banner,
                         isHumanProfile = isHumanProfile,
                         character = linkedCharacter,
-                        canEdit = isHumanProfile && isOwnProfile,
+                        canEdit = canEditOwnProfile,
                         onEdit = {
                             bannerPicker.launch(
                                 PickVisualMediaRequest(
@@ -403,7 +456,23 @@ fun AccountProfileScreen(
                             )
                         }
 
-                        if (!isOwnProfile && !activeAccountId.isNullOrBlank()) {
+                        if (canEditOwnProfile) {
+                            OutlinedButton(
+                                modifier = Modifier.padding(top = 12.dp),
+                                onClick = {
+                                    editDisplayName = account.displayName
+                                    editBio = account.bio
+                                    selectedAvatarUri = null
+                                    selectedBannerUri = null
+                                    editProfileMessage = null
+                                    showEditProfileDialog = true
+                                }
+                            ) {
+                                Text("Edit profile")
+                            }
+                        } else if (!isOwnProfile &&
+                            !activeAccountId.isNullOrBlank()
+                        ) {
                             Row(
                                 modifier = Modifier.padding(top = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -431,7 +500,11 @@ fun AccountProfileScreen(
                                         }
                                     ) {
                                         Text(
-                                            if (isProcessingFollow) "Wait…" else "Following"
+                                            if (isProcessingFollow) {
+                                                "Wait…"
+                                            } else {
+                                                "Following"
+                                            }
                                         )
                                     }
                                 } else {
@@ -457,13 +530,19 @@ fun AccountProfileScreen(
                                         }
                                     ) {
                                         Text(
-                                            if (isProcessingFollow) "Wait…" else "Follow"
+                                            if (isProcessingFollow) {
+                                                "Wait…"
+                                            } else {
+                                                "Follow"
+                                            }
                                         )
                                     }
                                 }
 
                                 OutlinedButton(
-                                    onClick = { onMessageAccount(account.id) }
+                                    onClick = {
+                                        onMessageAccount(account.id)
+                                    }
                                 ) {
                                     Text("Message")
                                 }
@@ -594,11 +673,178 @@ fun AccountProfileScreen(
                         selectedTab = selectedTab,
                         activeAccountId = activeAccountId,
                         postViewStore = postViewStore,
-                        onOpenPost = onOpenPost
+                        onOpenPost = onOpenPost,
+                        onOpenProfile = onOpenProfile
                     )
                 }
             }
         }
+    }
+
+    if (showEditProfileDialog && account != null && canEditOwnProfile) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSavingProfile) {
+                    showEditProfileDialog = false
+                }
+            },
+            title = {
+                Text("Edit profile")
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = editDisplayName,
+                        onValueChange = {
+                            editDisplayName = it
+                            editProfileMessage = null
+                        },
+                        label = { Text("Display Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = editBio,
+                        onValueChange = {
+                            editBio = it
+                            editProfileMessage = null
+                        },
+                        label = { Text("Bio") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedButton(
+                        enabled = !isSavingProfile,
+                        onClick = {
+                            avatarPicker.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (selectedAvatarUri == null) {
+                                "Choose profile photo"
+                            } else {
+                                "Profile photo selected"
+                            }
+                        )
+                    }
+
+                    OutlinedButton(
+                        enabled = !isSavingProfile,
+                        onClick = {
+                            editBannerPicker.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (selectedBannerUri == null) {
+                                "Choose banner"
+                            } else {
+                                "Banner selected"
+                            }
+                        )
+                    }
+
+                    editProfileMessage?.let {
+                        Text(
+                            text = it,
+                            color = Color(0xFFFF6B6B),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSavingProfile &&
+                        editDisplayName.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            isSavingProfile = true
+                            editProfileMessage = null
+
+                            try {
+                                val latestAccount =
+                                    database.accountDao().getById(account.id)
+                                        ?: throw IllegalStateException(
+                                            "This account could not be found."
+                                        )
+
+                                val appearanceDescription =
+                                    appearanceRepository
+                                        .getAccountAppearanceDescription(account.id)
+
+                                val savedProfile =
+                                    appearanceRepository.saveAccountProfile(
+                                        accountId = account.id,
+                                        photoUri = selectedAvatarUri,
+                                        appearanceDescription =
+                                            appearanceDescription
+                                    )
+
+                                database.accountDao().update(
+                                    savedProfile.copy(
+                                        displayName =
+                                            editDisplayName.trim(),
+                                        bio = editBio.trim(),
+                                        updatedAt =
+                                            System.currentTimeMillis()
+                                    )
+                                )
+
+                                selectedBannerUri?.let { bannerUri ->
+                                    banner =
+                                        appearanceRepository.saveAccountBanner(
+                                            accountId = account.id,
+                                            bannerUri = bannerUri
+                                        )
+                                }
+
+                                bannerMessage = "Profile updated."
+                                showEditProfileDialog = false
+                            } catch (exception: Exception) {
+                                editProfileMessage =
+                                    exception.message
+                                        ?: "SocialSim could not save your profile."
+                            } finally {
+                                isSavingProfile = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        if (isSavingProfile) {
+                            "Saving…"
+                        } else {
+                            "Save"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSavingProfile,
+                    onClick = {
+                        showEditProfileDialog = false
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 @Composable
@@ -627,7 +873,12 @@ private fun ProfileBannerHeader(
         modifier = Modifier
             .fillMaxWidth()
             .height(155.dp)
-            .clip(RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp))
+            .clip(
+                RoundedCornerShape(
+                    bottomStart = 8.dp,
+                    bottomEnd = 8.dp
+                )
+            )
             .then(
                 if (banner == null) {
                     Modifier.background(
@@ -713,7 +964,11 @@ private fun ProfileBannerHeader(
 
         if (canEdit) {
             Text(
-                text = if (banner == null) "Add banner" else "Change banner",
+                text = if (banner == null) {
+                    "Add banner"
+                } else {
+                    "Change banner"
+                },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
@@ -757,7 +1012,11 @@ private fun ProfileSubTabs(
                         AccountProfileTab.LIKES -> "Likes"
                         AccountProfileTab.FAVORITES -> "Favorites"
                     },
-                    color = if (selected) Color.White else AccountProfileMuted,
+                    color = if (selected) {
+                        Color.White
+                    } else {
+                        AccountProfileMuted
+                    },
                     fontWeight = if (selected) {
                         FontWeight.Bold
                     } else {
@@ -773,8 +1032,11 @@ private fun ProfileSubTabs(
                         .height(3.dp)
                         .clip(RoundedCornerShape(3.dp))
                         .background(
-                            if (selected) AccountProfileBlue
-                            else Color.Transparent
+                            if (selected) {
+                                AccountProfileBlue
+                            } else {
+                                Color.Transparent
+                            }
                         )
                 )
             }
@@ -893,6 +1155,7 @@ private fun AccountConnectionRow(
         color = AccountProfileDivider
     )
 }
+
 @Composable
 private fun AccountProfileTimeline(
     account: AccountEntity,
@@ -902,7 +1165,8 @@ private fun AccountProfileTimeline(
     selectedTab: AccountProfileTab,
     activeAccountId: String?,
     postViewStore: PostViewStore,
-    onOpenPost: (String) -> Unit
+    onOpenPost: (String) -> Unit,
+    onOpenProfile: (String) -> Unit
 ) {
     val posts by postRepository
         .postsForAccount(account.id)
@@ -917,9 +1181,11 @@ private fun AccountProfileTimeline(
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val context = androidx.compose.ui.platform.LocalContext.current
+
     val bookmarkStore = remember(context) {
         PostBookmarkStore(context.applicationContext)
     }
+
     val favoritePostIds by remember(bookmarkStore, account.id) {
         bookmarkStore.observeFavoritePostIds(account.id)
     }.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -1031,17 +1297,20 @@ private fun AccountProfileTimeline(
                             selectedTab == AccountProfileTab.FAVORITES &&
                                 post.parentPostId != null
                             ),
-                    showActualAuthor = selectedTab == AccountProfileTab.FAVORITES,
+                    showActualAuthor =
+                        selectedTab == AccountProfileTab.LIKES ||
+                            selectedTab == AccountProfileTab.REPOSTS ||
+                            selectedTab == AccountProfileTab.FAVORITES,
                     activeAccountId = activeAccountId,
                     postRepository = postRepository,
                     postViewStore = postViewStore,
-                    onOpenPost = onOpenPost
+                    onOpenPost = onOpenPost,
+                    onOpenProfile = onOpenProfile
                 )
             }
         }
     }
 }
-
 @Composable
 private fun AccountProfilePostRow(
     account: AccountEntity,
@@ -1054,12 +1323,15 @@ private fun AccountProfilePostRow(
     activeAccountId: String?,
     postRepository: PostRepository,
     postViewStore: PostViewStore,
-    onOpenPost: (String) -> Unit
+    onOpenPost: (String) -> Unit,
+    onOpenProfile: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+
     var originalPost by remember(post.id) {
         mutableStateOf<PostEntity?>(null)
     }
+
     var actionMessage by remember(post.id) {
         mutableStateOf<String?>(null)
     }
@@ -1075,24 +1347,30 @@ private fun AccountProfilePostRow(
     var resolvedAuthor by remember(viewedPostId) {
         mutableStateOf<AccountEntity?>(null)
     }
+
     var resolvedCharacter by remember(viewedPostId) {
         mutableStateOf<CharacterEntity?>(null)
     }
 
-    LaunchedEffect(displayPost?.authorAccountId, displayPost?.authorCharacterId) {
+    LaunchedEffect(
+        displayPost?.authorAccountId,
+        displayPost?.authorCharacterId
+    ) {
         resolvedAuthor = null
         resolvedCharacter = null
 
         val authorAccountId = displayPost?.authorAccountId
 
         if (!authorAccountId.isNullOrBlank()) {
-            resolvedAuthor = database.accountDao().getById(authorAccountId)
+            resolvedAuthor =
+                database.accountDao().getById(authorAccountId)
         }
 
         val authorCharacterId = displayPost?.authorCharacterId
 
         if (!authorCharacterId.isNullOrBlank()) {
-            resolvedCharacter = database.characterDao().getById(authorCharacterId)
+            resolvedCharacter =
+                database.characterDao().getById(authorCharacterId)
         }
     }
 
@@ -1136,7 +1414,8 @@ private fun AccountProfilePostRow(
         parentUsername = null
 
         if (isReply && !post.parentPostId.isNullOrBlank()) {
-            val parent = database.postDao().getById(post.parentPostId!!)
+            val parent =
+                database.postDao().getById(post.parentPostId!!)
 
             parentUsername = parent?.let {
                 database.accountDao()
@@ -1172,10 +1451,20 @@ private fun AccountProfilePostRow(
         linkedCharacter?.username ?: account.username
     }
 
+    val originalAuthorAccountId =
+        displayPost?.authorAccountId
+            ?: post.authorAccountId
+
+    val originalAuthorCharacterId =
+        displayPost?.authorCharacterId
+            ?: post.authorCharacterId
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpenPost(viewedPostId) }
+            .clickable {
+                onOpenPost(viewedPostId)
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         if (isRepost) {
@@ -1195,16 +1484,26 @@ private fun AccountProfilePostRow(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    enabled = showActualAuthor &&
+                        !originalAuthorAccountId.isNullOrBlank()
+                ) {
+                    originalAuthorAccountId?.let(onOpenProfile)
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             SocialAvatar(
                 displayName = authorName,
                 accountId = if (showActualAuthor) {
-                    resolvedAuthor?.id ?: displayPost?.authorAccountId
+                    resolvedAuthor?.id ?: originalAuthorAccountId
                 } else {
                     displayPost?.authorAccountId ?: account.id
                 },
                 characterId = if (showActualAuthor) {
-                    resolvedCharacter?.id ?: displayPost?.authorCharacterId
+                    resolvedCharacter?.id ?: originalAuthorCharacterId
                 } else {
                     displayPost?.authorCharacterId ?: linkedCharacter?.id
                 },
@@ -1237,7 +1536,10 @@ private fun AccountProfilePostRow(
                 text = "Replying to @$parentUsername",
                 color = AccountProfileBlue,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 52.dp, top = 7.dp)
+                modifier = Modifier.padding(
+                    start = 52.dp,
+                    top = 7.dp
+                )
             )
         }
 
@@ -1252,7 +1554,10 @@ private fun AccountProfilePostRow(
                 displayContent,
                 color = Color.White,
                 style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(start = 52.dp, top = 8.dp)
+                modifier = Modifier.padding(
+                    start = 52.dp,
+                    top = 8.dp
+                )
             )
         }
 
@@ -1260,7 +1565,11 @@ private fun AccountProfilePostRow(
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 52.dp, top = 9.dp, end = 4.dp)
+                    .padding(
+                        start = 52.dp,
+                        top = 9.dp,
+                        end = 4.dp
+                    )
                     .height(220.dp)
                     .clip(RoundedCornerShape(12.dp)),
                 factory = { viewContext ->
@@ -1274,10 +1583,14 @@ private fun AccountProfilePostRow(
 
                         if (
                             Build.VERSION.SDK_INT >= 28 &&
-                            file.extension.equals("gif", ignoreCase = true)
+                            file.extension.equals(
+                                "gif",
+                                ignoreCase = true
+                            )
                         ) {
                             val source = ImageDecoder.createSource(file)
-                            val drawable = ImageDecoder.decodeDrawable(source)
+                            val drawable =
+                                ImageDecoder.decodeDrawable(source)
 
                             imageView.setImageDrawable(drawable)
 
@@ -1303,7 +1616,9 @@ private fun AccountProfilePostRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { onOpenPost(viewedPostId) }
+                    onClick = {
+                        onOpenPost(viewedPostId)
+                    }
                 ) {
                     Icon(
                         Icons.Default.ChatBubbleOutline,
@@ -1323,7 +1638,8 @@ private fun AccountProfilePostRow(
                 IconButton(
                     enabled = !activeAccountId.isNullOrBlank() && !isRepost,
                     onClick = {
-                        val viewer = activeAccountId ?: return@IconButton
+                        val viewer =
+                            activeAccountId ?: return@IconButton
 
                         scope.launch {
                             try {
@@ -1338,8 +1654,9 @@ private fun AccountProfilePostRow(
                                 } else {
                                     "Already reposted"
                                 }
-                            } catch (e: Exception) {
-                                actionMessage = e.message ?: "Could not repost"
+                            } catch (exception: Exception) {
+                                actionMessage =
+                                    exception.message ?: "Could not repost"
                             }
                         }
                     }
@@ -1366,13 +1683,19 @@ private fun AccountProfilePostRow(
                 IconButton(
                     enabled = !activeAccountId.isNullOrBlank(),
                     onClick = {
-                        val viewer = activeAccountId ?: return@IconButton
+                        val viewer =
+                            activeAccountId ?: return@IconButton
 
                         scope.launch {
                             try {
-                                postRepository.toggleLike(viewedPostId, viewer)
-                            } catch (e: Exception) {
-                                actionMessage = e.message ?: "Could not update like"
+                                postRepository.toggleLike(
+                                    viewedPostId,
+                                    viewer
+                                )
+                            } catch (exception: Exception) {
+                                actionMessage =
+                                    exception.message
+                                        ?: "Could not update like"
                             }
                         }
                     }
