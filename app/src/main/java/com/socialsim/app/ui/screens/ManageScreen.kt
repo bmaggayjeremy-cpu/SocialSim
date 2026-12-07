@@ -76,6 +76,7 @@ private const val LOCKER_DATA = "data"
 
 @Composable
 fun ManageScreen(
+    localDreamBridge: LocalDreamBridge,
     onOpenCharacterCreator: (String?) -> Unit,
     onOpenBackupRestore: () -> Unit = {},
     onOpenStorageManagement: () -> Unit = {},
@@ -100,9 +101,7 @@ fun ManageScreen(
         CharacterPresenceStore(context.applicationContext)
     }
 
-    val localDream = remember {
-        LocalDreamBridge()
-    }
+    val localDream = localDreamBridge
 
     val database = remember(context) {
         AppDatabase.getDatabase(context)
@@ -214,10 +213,12 @@ fun ManageScreen(
         readinessResults = updatedReadiness
     }
 
-    LaunchedEffect(localDream) {
+    LaunchedEffect(localDream, selectedLocker) {
+        if (selectedLocker != LOCKER_MODELS) return@LaunchedEffect
+
         while (true) {
             localDream.checkHealth()
-            delay(10000L)
+            delay(30000L)
         }
     }
 
