@@ -61,6 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.socialsim.app.ai.AIModelReadiness
+import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
@@ -122,6 +124,10 @@ fun AccountProfileScreen(
 
     val presenceStore = remember(context) {
         CharacterPresenceStore(context.applicationContext)
+    }
+
+    val modelAssignmentStore = remember(context) {
+        ModelAssignmentStore(context.applicationContext)
     }
 
     val postViewStore = remember(context) {
@@ -192,6 +198,38 @@ fun AccountProfileScreen(
             } catch (_: Exception) {
                 null
             }
+        }
+    }
+
+    var aiModelReadiness by remember(accountId) {
+        mutableStateOf<AIModelReadiness?>(null)
+    }
+
+    LaunchedEffect(accountId, account?.accountType, linkedCharacter?.id) {
+        aiModelReadiness = null
+        if (account?.accountType.equals("AI", ignoreCase = true)) {
+            aiModelReadiness = linkedCharacter?.let { character ->
+                try {
+                    AIModelReadiness.inspectCharacter(
+                        context = context.applicationContext,
+                        assignmentStore = modelAssignmentStore,
+                        character = character
+                    )
+                } catch (exception: Exception) {
+                    AIModelReadiness.NotConnected(
+                        role = if (character.isMajorCharacter) {
+                            com.socialsim.app.ai.model.ModelRole.MAJOR_SOCIAL
+                        } else {
+                            com.socialsim.app.ai.model.ModelRole.NPC_SOCIAL
+                        },
+                        reason = exception.message
+                            ?: "Could not verify this account's AI model."
+                    )
+                }
+            } ?: AIModelReadiness.NotConnected(
+                role = com.socialsim.app.ai.model.ModelRole.NPC_SOCIAL,
+                reason = "This AI account is not linked to an active character."
+            )
         }
     }
 
@@ -574,6 +612,15 @@ fun AccountProfileScreen(
                             database = database,
                             presenceStore = presenceStore
                         )
+
+                        if (account.accountType.equals("AI", true)) {
+                            val connected = aiModelReadiness is AIModelReadiness.Ready
+                            Text(
+                                text = if (connected) "Online" else "🫥 Not connected",
+                                color = if (connected) Color(0xFF2ECC71) else Color(0xFFFF8A80),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
 
                         if (bio.isNotBlank()) {
                             Text(
