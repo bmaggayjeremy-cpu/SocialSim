@@ -42,7 +42,7 @@ class AutonomousAIActionEngine(
 
         private const val MAX_TIMELINE_SCAN = 100
         private const val MAX_PROFILE_MEMORIES = 3
-        private const val MAX_GENERATION_TOKENS = 96
+        private const val MAX_GENERATION_TOKENS = 36
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val LONELINESS_ACTIVITY_WINDOW_MILLIS =
             7L * 24L * 60L * 60L * 1000L
@@ -219,31 +219,20 @@ class AutonomousAIActionEngine(
                 relationships = relationshipSignals
             )
 
-        // Mobile-first prompt: one short persona and at most one post.
-        // Keep the complete prompt below 900 characters before tokenization.
+        // Keep social-action prefill mobile-safe: at most 300 characters.
         val selectedPost = candidatePosts.firstOrNull()
         val finalPrompt = buildString {
-            append("You are ").append(character.displayName.take(48))
-            append(" (@").append(account.username.take(32)).append("). ")
-            append(character.bio.take(120)).append(' ')
-            append("Personality: ").append(character.personality.take(120)).append(". ")
-            append("Interests: ").append(character.likes.take(100)).append(". ")
+            append("You are ").append(character.displayName.take(20)).append(". ")
+            append(character.personality.take(28)).append(". ")
             if (selectedPost != null) {
-                append("Post ID=").append(selectedPost.post.id)
-                append(" by ").append(selectedPost.authorName.take(40)).append(": ")
-                append(selectedPost.post.content.take(200)).append(". ")
+                append("Post ").append(selectedPost.post.id).append(": ")
+                append(selectedPost.post.content.take(55)).append(". ")
             } else {
-                append("No suitable post candidate. ")
+                append("No candidate post. ")
             }
-            append("Choose exactly one action: POST, LIKE, COMMENT, REPOST, or BOOKMARK. ")
-            append("Use only the shown post ID. Never invent IDs. ")
-            append("POST JSON: {\"action\":\"POST\",\"content\":\"...\"}. ")
-            append("LIKE: {\"action\":\"LIKE\",\"postId\":\"...\"}. ")
-            append("REPOST: {\"action\":\"REPOST\",\"postId\":\"...\"}. ")
-            append("BOOKMARK: {\"action\":\"BOOKMARK\",\"postId\":\"...\"}. ")
-            append("COMMENT JSON: {\"action\":\"COMMENT\",\"postId\":\"...\",\"content\":\"...\"}. ")
-            append("Return one JSON object only.")
-        }.take(900)
+            append("Pick POST/LIKE/COMMENT/REPOST/BOOKMARK. ")
+            append("JSON only; exact postId for existing-post actions; content for POST/COMMENT.")
+        }.take(300)
 
         val generated =
             modelSwapper.generate(

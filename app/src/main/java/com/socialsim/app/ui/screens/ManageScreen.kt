@@ -2,6 +2,7 @@ package com.socialsim.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,8 @@ import com.socialsim.app.ai.model.ModelFileValidator
 import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.runtime.LlamaRuntimeState
 import com.socialsim.app.ai.runtime.LlamaRuntimeStatusHub
+import com.socialsim.app.ai.runtime.LlamaGenerationPriority
+import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.AutonomySettings
@@ -66,6 +69,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 private const val MANUAL_AUTONOMY_WORK_NAME =
     "socialsim_manual_autonomy_cycle"
@@ -79,6 +83,7 @@ private const val LOCKER_DATA = "data"
 @Composable
 fun ManageScreen(
     localDreamBridge: LocalDreamBridge,
+    modelSwapper: LlamaModelSwapper,
     onOpenCharacterCreator: (String?) -> Unit,
     onOpenBackupRestore: () -> Unit = {},
     onOpenStorageManagement: () -> Unit = {},
@@ -170,6 +175,14 @@ fun ManageScreen(
 
     var manualCycleMessage by rememberSaveable {
         mutableStateOf("No manual cycle has been run yet.")
+    }
+
+    var testGenerationRunning by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    var testGenerationResult by rememberSaveable {
+        mutableStateOf<String?>(null)
     }
 
     var showFullResetConfirmation by rememberSaveable {
@@ -502,6 +515,8 @@ fun ManageScreen(
                     runtimeState = runtimeStatus.state,
                     runtimeMessage = runtimeStatus.message,
                     activeModelName = runtimeStatus.activeModelName,
+                    testGenerationRunning = testGenerationRunning,
+                    testGenerationResult = testGenerationResult,
                     manualCycleRunning = manualCycleRunning,
                     manualCycleMessage = manualCycleMessage,
                     liveAutonomyStatus = liveAutonomyStatus,
@@ -530,6 +545,47 @@ fun ManageScreen(
                             autonomySettingsStore.setMaxActionsPerCycle(
                                 maximum
                             )
+                        }
+                    },
+                    onTestGeneration = {
+                        if (testGenerationRunning) {
+                            return@AutonomyLocker
+                        }
+                        testGenerationRunning = true
+                        testGenerationResult = "Testing the active local model..."
+                        scope.launch {
+                            val startedAt = SystemClock.elapsedRealtime()
+                            try {
+                                val role = modelSwapper.activeModelRoleOrDefault()
+                                val output = modelSwapper.generate(
+                                    role = role,
+                                    prompt = "Reply with one short greeting.",
+                                    maxTokens = 16,
+                                    contextSize = 2048,
+                                    priority = LlamaGenerationPriority.DIRECT_MESSAGE
+                                ).getOrThrow()
+                                val elapsedMillis =
+                                    SystemClock.elapsedRealtime() - startedAt
+                                testGenerationResult = buildString {
+                                    appendLine("Output: ").append(output.take(240))
+                                    append("Elapsed: ")
+                                    append(String.format(Locale.US, "%.2f", elapsedMillis / 1000.0))
+                                    append(" seconds")
+                                }
+                            } catch (exception: Exception) {
+                                val elapsedMillis =
+                                    SystemClock.elapsedRealtime() - startedAt
+                                testGenerationResult = buildString {
+                                    append("Test failed: ")
+                                    append(exception.message ?: exception.javaClass.simpleName)
+                                    appendLine()
+                                    append("Elapsed: ")
+                                    append(String.format(Locale.US, "%.2f", elapsedMillis / 1000.0))
+                                    append(" seconds")
+                                }
+                            } finally {
+                                testGenerationRunning = false
+                            }
                         }
                     },
                     onRunManualCycle = {
@@ -920,6 +976,8 @@ private fun AutonomyLocker(
     runtimeState: LlamaRuntimeState,
     runtimeMessage: String,
     activeModelName: String?,
+    testGenerationRunning: Boolean,
+    testGenerationResult: String?,
     manualCycleRunning: Boolean,
     manualCycleMessage: String,
     liveAutonomyStatus: String,
@@ -928,6 +986,7 @@ private fun AutonomyLocker(
     onCatchUpChanged: (Boolean) -> Unit,
     onMaxCatchUpChanged: (Int) -> Unit,
     onMaxActionsChanged: (Int) -> Unit,
+    onTestGeneration: () -> Unit,
     onRunManualCycle: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -1023,6 +1082,21 @@ private fun AutonomyLocker(
                     runtimeState == LlamaRuntimeState.LIBRARY_LOADING
                 ) {
                     CircularProgressIndicator()
+                }
+
+                OutlinedButton(
+                    onClick = onTestGeneration,
+                    enabled = !testGenerationRunning,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (testGenerationRunning) "Testing Generation..." else "Test Generation")
+                }
+
+                testGenerationResult?.let { result ->
+                    Text(
+                        text = result,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
 
                 OutlinedButton(

@@ -26,11 +26,11 @@ class DirectMessageAIReplyEngine(
 ) {
 
     companion object {
-        private const val MAX_RECENT_MESSAGES = 4
-        private const val MAX_PROMPT_CHARACTERS = 5200
-        private const val MAX_GENERATION_TOKENS = 80
+        private const val MAX_RECENT_MESSAGES = 1
+        private const val MAX_PROMPT_CHARACTERS = 300
+        private const val MAX_GENERATION_TOKENS = 36
         private const val MODEL_CONTEXT_SIZE = 1536
-        private const val GENERATION_TIMEOUT_MILLIS = 30_000L
+        private const val GENERATION_TIMEOUT_MILLIS = 100_000L
         private const val MAX_REPLY_LENGTH = 900
 
         /*
@@ -332,24 +332,17 @@ class DirectMessageAIReplyEngine(
             candidate.message.senderAccountId
         ) ?: return false
 
-        // Keep only the last four short messages plus the incoming message.
+        // One brief context message plus the incoming message keeps prefill tiny.
         val boundedPrompt = buildString {
-            append("You are ").append(latestCharacter.displayName.take(48)).append(". ")
-            append(latestCharacter.bio.take(120)).append(' ')
-            append("Personality: ").append(latestCharacter.personality.take(120)).append(". ")
-            append("Interests: ").append(latestCharacter.likes.take(80)).append(". ")
-            append("Reply naturally to ").append(senderAccount.displayName.take(40))
-            append(" (@").append(senderAccount.username.take(32)).append("). ")
-            append("Recent chat: ")
-            conversationMessages.takeLast(3).forEach { message ->
-                val sender = accountDao.getById(message.senderAccountId)
-                append(sender?.displayName?.take(24) ?: "Other")
-                append(": ").append(message.content.take(150)).append(" | ")
+            append("You are ").append(latestCharacter.displayName.take(20)).append(". ")
+            append(latestCharacter.personality.take(30)).append(". ")
+            append("Reply to ").append(senderAccount.displayName.take(18)).append(": ")
+            append(candidate.message.content.take(90)).append(". ")
+            conversationMessages.lastOrNull()?.let { previous ->
+                append("Before: ").append(previous.content.take(35)).append(". ")
             }
-            append("You: ").append(candidate.message.content.take(150)).append(". ")
-            append("Answer only the latest message in 1-3 natural sentences. ")
-            append("No narration, stage directions, JSON, or assistant label.")
-        }.take(1_100)
+            append("Natural 1-2 sentence reply; no narration.")
+        }.take(MAX_PROMPT_CHARACTERS)
 
         /*
          * Presence may have changed while the prompt was being prepared.
@@ -403,7 +396,7 @@ class DirectMessageAIReplyEngine(
                 ).getOrThrow()
             }
             if (result == null) {
-                typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Reply generation exceeded 30 seconds. The native model call may still be finishing.")
+                typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Reply generation exceeded 100 seconds. The native model call may still be finishing.")
                 return false
             }
             result

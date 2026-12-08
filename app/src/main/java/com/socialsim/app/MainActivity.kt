@@ -1204,6 +1204,7 @@ private fun SocialSimApp(
                                             ) {
                                                 ManageScreen(
                                                     localDreamBridge = localDreamBridge,
+                                                    modelSwapper = llamaModelSwapper,
                                                     onOpenCharacterCreator = { characterId ->
                                                         editingCharacterId =
                                                             characterId

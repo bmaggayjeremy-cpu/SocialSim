@@ -230,6 +230,16 @@ class LlamaModelSwapper(
         completion.await()
     }
 
+    /**
+     * Returns the currently cached model role, defaulting to the Major
+     * Social role when no model has been loaded yet.
+     */
+    suspend fun activeModelRoleOrDefault(): ModelRole {
+        return withNativeModelLock(LlamaGenerationPriority.NORMAL) {
+            activeModelRole ?: ModelRole.MAJOR_SOCIAL
+        }
+    }
+
     suspend fun shutdown() {
 
         if (!closed.compareAndSet(false, true)) {
@@ -294,26 +304,14 @@ class LlamaModelSwapper(
                 }
 
                 is SwapRequest.Shutdown -> {
-
-                    try {
-                        /*
-                         * Shutdown releases the shared native model
-                         * only after any other swapper finishes using it.
-                         */
-                        withNativeModelLock(
-                            LlamaGenerationPriority.NORMAL
-                        ) {
-                            unloadActiveModelInternal()
-                        }
-
-                        request.completion.complete(Unit)
-
-                    } catch (exception: Exception) {
-                        request.completion.completeExceptionally(
-                            exception
-                        )
-                    }
-
+                    /*
+                     * Stop this manager's queue without unloading the
+                     * process-wide native model. The cached handle remains
+                     * available to other managers and the next request.
+                     * Explicit unloadActiveModel() or a model-role switch
+                     * remains responsible for releasing native memory.
+                     */
+                    request.completion.complete(Unit)
                     break
                 }
             }

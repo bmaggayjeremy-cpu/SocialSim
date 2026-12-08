@@ -17,7 +17,7 @@
 #define LOG_INFO(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace {
-constexpr int64_t GENERATION_TIMEOUT_MS = 30000;
+constexpr int64_t GENERATION_TIMEOUT_MS = 90000;
 constexpr uint32_t MAX_CONTEXT_SIZE = 2048;
 constexpr uint32_t MAX_LOGICAL_BATCH = 512;
 constexpr uint32_t MAX_PHYSICAL_BATCH = 256;
@@ -290,7 +290,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         const int32_t chunkCapacity = static_cast<int32_t>(batch);
         const int32_t chunkCount = (count + chunkCapacity - 1) / chunkCapacity;
         for (int32_t chunkIndex = 0; chunkIndex < chunkCount; ++chunkIndex) {
-            if (expired()) return fail("Prompt prefill exceeded the 30-second native deadline.", true);
+            if (expired()) return fail("Prompt prefill exceeded the 90-second native deadline.", true);
             const int32_t tokenOffset = chunkIndex * chunkCapacity;
             const int32_t chunkTokens = std::min(chunkCapacity, count - tokenOffset);
             progress.publish(
@@ -306,7 +306,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             const int32_t promptStatus = llama_decode(state->context, promptBatch);
             if (promptStatus != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
-                if (expired()) return fail("Prompt decode exceeded the 30-second native deadline.", true);
+                if (expired()) return fail("Prompt decode exceeded the 90-second native deadline.", true);
                 return fail(
                     "llama_decode(prompt chunk " + std::to_string(chunkIndex + 1) +
                     "/" + std::to_string(chunkCount) + ") returned status " +
@@ -321,7 +321,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         std::string output;
         for (int32_t i = 0; i < limit; ++i) {
             progress.publish("TOKEN_GEN " + std::to_string(i + 1) + "/" + std::to_string(limit));
-            if (expired()) return fail("Native generation exceeded the 30-second deadline.", true);
+            if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
             stage = Stage::SAMPLING;
             progress.publish("SAMPLING");
             const llama_token token = llama_sampler_sample(state->sampler, state->context, -1);
@@ -332,13 +332,13 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             }
             output += tokenText(state->vocab, token);
             if (i + 1 >= limit) break;
-            if (expired()) return fail("Native generation exceeded the 30-second deadline.", true);
+            if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
             stage = Stage::TOKEN_LOOP;
             llama_batch next = llama_batch_get_one(const_cast<llama_token*>(&token), 1);
             const int32_t status = llama_decode(state->context, next);
             if (status != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
-                if (expired()) return fail("Token decode exceeded the 30-second native deadline.", true);
+                if (expired()) return fail("Token decode exceeded the 90-second native deadline.", true);
                 return fail("llama_decode(token) returned status " + std::to_string(status) + ".");
             }
         }
