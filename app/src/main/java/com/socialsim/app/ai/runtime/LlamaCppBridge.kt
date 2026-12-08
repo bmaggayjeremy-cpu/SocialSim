@@ -31,7 +31,9 @@ object LlamaCppBridge {
             libraryLoaded = true
             Result.success(Unit)
         } catch (error: UnsatisfiedLinkError) {
-            Result.failure(error)
+            Result.failure(
+                IllegalStateException("The local llama.cpp native library could not be loaded.", error)
+            )
         } catch (error: SecurityException) {
             Result.failure(error)
         }
@@ -60,11 +62,15 @@ object LlamaCppBridge {
         require(absoluteModelPath.isNotBlank()) { "Model path cannot be empty." }
         require(contextSize > 0) { "Context size must be positive." }
         require(threadCount > 0) { "Thread count must be positive." }
-        return nativeLoadModel(
-            absoluteModelPath,
-            contextSize.coerceIn(128, 2048),
-            1
-        )
+        return try {
+            nativeLoadModel(
+                absoluteModelPath,
+                contextSize.coerceIn(128, 2048),
+                1
+            )
+        } catch (error: LinkageError) {
+            throw IllegalStateException("Native model loading JNI failed.", error)
+        }
     }
 
     fun generate(modelHandle: Long, prompt: String, maxTokens: Int): LlamaNativeGenerationResult {
@@ -73,7 +79,11 @@ object LlamaCppBridge {
         require(modelHandle != 0L) { "Invalid model handle." }
         require(prompt.isNotBlank()) { "Prompt cannot be empty." }
         require(maxTokens > 0) { "Maximum token count must be positive." }
-        val raw = nativeGenerate(modelHandle, prompt, maxTokens)
+        val raw = try {
+            nativeGenerate(modelHandle, prompt, maxTokens)
+        } catch (error: LinkageError) {
+            throw IllegalStateException("Native generation JNI failed.", error)
+        }
         val json = try {
             JSONObject(raw)
         } catch (error: Exception) {
@@ -98,7 +108,11 @@ object LlamaCppBridge {
         requireWorkerThread()
         check(libraryLoaded) { "Native AI library is not initialized." }
         require(modelHandle != 0L) { "Invalid model handle." }
-        nativeUnloadModel(modelHandle)
+        try {
+            nativeUnloadModel(modelHandle)
+        } catch (error: LinkageError) {
+            throw IllegalStateException("Native model unload JNI failed.", error)
+        }
     }
 
     private external fun nativeLoadModel(absoluteModelPath: String, contextSize: Int, threadCount: Int): Long
