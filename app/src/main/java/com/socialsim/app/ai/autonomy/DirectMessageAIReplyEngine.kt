@@ -328,143 +328,28 @@ class DirectMessageAIReplyEngine(
             }
             .takeLast(MAX_RECENT_MESSAGES)
 
-        val recentPromptMessages =
-            mutableListOf<CharacterPromptMessage>()
-
-        for (message in conversationMessages) {
-
-            val sender = accountDao.getById(
-                message.senderAccountId
-            )
-
-            val speaker = sender?.let {
-                "${it.displayName} (@${it.username})"
-            } ?: "Unknown participant"
-
-            recentPromptMessages.add(
-                CharacterPromptMessage(
-                    speaker = speaker,
-                    content = message.content.take(350)
-                )
-            )
-        }
-
         val senderAccount = accountDao.getById(
             candidate.message.senderAccountId
         ) ?: return false
 
-        /*
-         * This context asks for a natural chat reply rather than
-         * a reaction, post, diary entry, or roleplay scene.
-         */
-        val interactionContext = buildString {
-
-            appendLine("AUTONOMOUS DIRECT MESSAGE REPLY")
-            appendLine()
-
-            appendLine(
-                "You are replying to a direct message sent to you."
-            )
-
-            appendLine(
-                "The person messaging you is " +
-                    "${senderAccount.displayName} " +
-                    "(@${senderAccount.username})."
-            )
-
-            appendLine()
-
-            appendLine("REPLY RULES:")
-
-            appendLine(
-                "- Reply naturally as your established character."
-            )
-
-            appendLine(
-                "- Use your personality, background, memories, " +
-                    "relationships, likes, and dislikes."
-            )
-
-            appendLine(
-                "- Respond directly to what the person actually said."
-            )
-
-            appendLine(
-                "- Keep the conversation natural and personal."
-            )
-
-            appendLine(
-                "- You may ask a relevant follow-up question when appropriate."
-            )
-
-            appendLine(
-                "- Do not pretend to know information that was never provided."
-            )
-
-            appendLine(
-                "- Do not repeat the incoming message as your entire reply."
-            )
-
-            appendLine(
-                "- Do not create a social media post or a diary entry."
-            )
-
-            appendLine(
-                "- Do not include private diary contents in your reply."
-            )
-
-            appendLine(
-                "- Do not write stage directions, narration, or scene descriptions."
-            )
-
-            appendLine(
-                "- Do not include a username label or an 'Assistant:' prefix."
-            )
-
-            appendLine(
-                "- Do not output JSON, Markdown, or an explanation."
-            )
-
-            appendLine(
-                "- Return only the message you would actually send."
-            )
-
-            appendLine()
-
-            appendLine("MESSAGE LENGTH:")
-            appendLine(
-                "Use a natural length for the conversation. " +
-                    "Avoid unnecessarily long replies."
-            )
-        }
-
-        /*
-         * CharacterPromptBuilder deliberately excludes PRIVATE_DIARY
-         * memories. Do not bypass it or load diary entries separately.
-         */
-        val prompt = try {
-
-            promptBuilder.buildPrompt(
-                characterId = latestCharacter.id,
-                modelRole = role,
-                currentUserMessage = candidate.message.content.take(700),
-                recentMessages = recentPromptMessages,
-                interactionContext = interactionContext,
-                maximumRecentMessages = MAX_RECENT_MESSAGES,
-                maximumMemoriesPerLayer = 6
-            )
-
-        } catch (exception: Exception) {
-            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Could not prepare reply: ${exception.message ?: exception.javaClass.simpleName}")
-            return false
-        }
-
-        val boundedPrompt = if (prompt.length > MAX_PROMPT_CHARACTERS) {
-            prompt.take(3_800) + "\n[Older prompt context shortened for mobile performance.]\n" +
-                prompt.takeLast(1_400)
-        } else {
-            prompt
-        }
+        // Keep only the last four short messages plus the incoming message.
+        val boundedPrompt = buildString {
+            append("You are ").append(latestCharacter.displayName.take(48)).append(". ")
+            append(latestCharacter.bio.take(120)).append(' ')
+            append("Personality: ").append(latestCharacter.personality.take(120)).append(". ")
+            append("Interests: ").append(latestCharacter.likes.take(80)).append(". ")
+            append("Reply naturally to ").append(senderAccount.displayName.take(40))
+            append(" (@").append(senderAccount.username.take(32)).append("). ")
+            append("Recent chat: ")
+            conversationMessages.takeLast(3).forEach { message ->
+                val sender = accountDao.getById(message.senderAccountId)
+                append(sender?.displayName?.take(24) ?: "Other")
+                append(": ").append(message.content.take(150)).append(" | ")
+            }
+            append("You: ").append(candidate.message.content.take(150)).append(". ")
+            append("Answer only the latest message in 1-3 natural sentences. ")
+            append("No narration, stage directions, JSON, or assistant label.")
+        }.take(1_100)
 
         /*
          * Presence may have changed while the prompt was being prepared.
