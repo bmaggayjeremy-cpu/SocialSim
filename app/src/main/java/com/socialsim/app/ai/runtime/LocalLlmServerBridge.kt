@@ -87,6 +87,9 @@ class LocalLlmServerBridge {
         require(maxTokens > 0) { "Maximum token count must be positive." }
         var connection: HttpURLConnection? = null
         try {
+            if (discoveredModelId == "local-model") {
+                checkHealth(baseUrl)
+            }
             val root = normalizeBaseUrl(baseUrl)
             connection = (URL(root + "/v1/chat/completions").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
