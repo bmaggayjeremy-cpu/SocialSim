@@ -379,7 +379,8 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             // Each generated token produces logits for the next sample.
             const int32_t status = decodeTokenBatch(
                 state->context, &token, 1,
-                static_cast<llama_pos>(count + i), true
+                static_cast<llama_pos>(count + i), true,
+                "TOKEN_LOOP"
             );
             if (status != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
