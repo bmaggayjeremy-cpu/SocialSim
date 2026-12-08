@@ -356,7 +356,8 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         std::transform(modelIdentity.begin(), modelIdentity.end(), modelIdentity.begin(),
             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         state->isQwen3 = modelIdentity.find("qwen3") != std::string::npos;
-        state->isLfm3 = modelIdentity.find("lfm3") != std::string::npos;
+        state->isLfm3 = modelIdentity.find("lfm3") != std::string::npos ||
+            state->chatTemplate.find("enable_thinking") != std::string::npos;
         const bool chatMlTemplate =
             state->chatTemplate.find("<|im_start|>") != std::string::npos;
         progress.publish(std::string("CHAT_TEMPLATE source=GGUF family=") +
@@ -496,13 +497,16 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         if (state->isLfm3) {
             // Liquid AI's LFM3 template supports enable_thinking; llama.cpp's
             // C API does not expose template kwargs, so set its default false.
-            const std::string thinkingDefault = "enable_thinking | default(true)";
-            const size_t thinkingDefaultPosition = effectiveChatTemplate.find(thinkingDefault);
-            if (thinkingDefaultPosition != std::string::npos) {
-                effectiveChatTemplate.replace(
-                    thinkingDefaultPosition,
-                    thinkingDefault.size(),
-                    "enable_thinking | default(false)");
+            const std::string thinkingVariable = "enable_thinking";
+            const size_t thinkingVariablePosition = effectiveChatTemplate.find(thinkingVariable);
+            if (thinkingVariablePosition != std::string::npos) {
+                // llama_chat_apply_template() has no kwargs parameter. Force every
+                // supported default(true) expression for this template to false.
+                size_t defaultPosition = 0;
+                while ((defaultPosition = effectiveChatTemplate.find("default(true)", defaultPosition)) != std::string::npos) {
+                    effectiveChatTemplate.replace(defaultPosition, 13, "default(false)");
+                    defaultPosition += 14;
+                }
                 lfm3ThinkingDisabled = true;
             }
         }
@@ -523,7 +527,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         std::string formattedPrompt(
             formattedBuffer.data(), static_cast<size_t>(formattedLength));
         bool lfm3ClosedThinkingPrefix = false;
-        if (state->isLfm3 && !lfm3ThinkingDisabled &&
+        if (state->isLfm3 &&
             formattedPrompt.size() >= 7 &&
             formattedPrompt.compare(formattedPrompt.size() - 7, 7, "<think>") == 0) {
             // Fallback for older/custom LFM3 templates: close the empty
@@ -607,11 +611,16 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         promptTimerStarted = false;
         const uint32_t remaining = ctx - static_cast<uint32_t>(count);
         constexpr uint32_t MAX_GENERATION_TOKENS = 512;
+        constexpr uint32_t MAX_LFM3_GENERATION_TOKENS = 96;
+        const uint32_t modelLimit = state->isLfm3
+            ? MAX_LFM3_GENERATION_TOKENS
+            : MAX_GENERATION_TOKENS;
         const uint32_t requestedLimit = std::min(
-            static_cast<uint32_t>(maxTokens), MAX_GENERATION_TOKENS);
+            static_cast<uint32_t>(maxTokens), modelLimit);
         const int32_t limit = static_cast<int32_t>(std::min(requestedLimit, remaining));
         progress.publish("GENERATION_BUDGET requested=" + std::to_string(maxTokens) +
-            " effective=" + std::to_string(limit) + " hard_cap=512");
+            " effective=" + std::to_string(limit) +
+            " model_cap=" + std::to_string(modelLimit) + " hard_cap=512");
         if (limit <= 0) return fail("No context capacity remains for generated tokens.");
         std::string output;
         generatedStarted = std::chrono::steady_clock::now();
