@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URI
 
 private val Context.localLlmServerDataStore by preferencesDataStore(name = "socialsim_local_llm_server")
 
@@ -47,9 +48,8 @@ class LocalLlmServerBridge {
         private const val CONNECT_TIMEOUT_MS = 5000
         private const val HEALTH_TIMEOUT_MS = 7000
         private const val GENERATION_TIMEOUT_MS = 120000
+        @Volatile private var discoveredModelId: String = "local-model"
     }
-
-    @Volatile private var discoveredModelId: String = "local-model"
     private val mutableStatus = kotlinx.coroutines.flow.MutableStateFlow(LocalLlmServerStatus())
     val status: kotlinx.coroutines.flow.StateFlow<LocalLlmServerStatus> = mutableStatus
 
@@ -129,7 +129,14 @@ class LocalLlmServerBridge {
 
     private fun normalizeBaseUrl(value: String): String {
         val root = value.trim().trimEnd('/')
-        require(root.startsWith("http://127.0.0.1") || root.startsWith("http://localhost") || root.startsWith("http://[::1]")) {
+        val parsed = try {
+            URI(root)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Enter a valid local server URL.")
+        }
+        val host = parsed.host?.lowercase().orEmpty()
+        require(parsed.scheme.equals("http", ignoreCase = true) &&
+            (host == "127.0.0.1" || host == "localhost" || host == "::1")) {
             "For privacy, the local server URL must use localhost or a loopback address."
         }
         return root
