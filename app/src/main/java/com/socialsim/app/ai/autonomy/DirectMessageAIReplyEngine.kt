@@ -27,7 +27,7 @@ class DirectMessageAIReplyEngine(
 
     companion object {
         private const val MAX_RECENT_MESSAGES = 8
-        private const val MAX_GENERATION_TOKENS = 112
+        private const val MAX_GENERATION_TOKENS = 96
         private const val MODEL_CONTEXT_SIZE = 2048
         private const val GENERATION_TIMEOUT_MILLIS = 55_000L
         private const val MAX_REPLY_LENGTH = 2000

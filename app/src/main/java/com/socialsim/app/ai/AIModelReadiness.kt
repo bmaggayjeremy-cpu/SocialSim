@@ -76,7 +76,6 @@ sealed interface AIModelReadiness {
 
             return inspectResolved(
                 context = context,
-                assignmentStore = assignmentStore,
                 role = role,
                 assignment = assignment
             )
@@ -84,9 +83,9 @@ sealed interface AIModelReadiness {
 
         /**
          * Validates the exact assignment snapshot already displayed by
-         * ManageScreen. The same pinned snapshot is supplied to the
-         * generation probe and its LlamaModelSwapper, so neither can
-         * accidentally observe a different/empty DataStore emission.
+         * ManageScreen. Readiness is intentionally limited to assignment,
+         * GGUF-file, and native-provider availability checks. It never
+         * loads a model or runs dummy inference.
          */
         suspend fun inspectAssigned(
             context: Context,
@@ -106,17 +105,8 @@ sealed interface AIModelReadiness {
                 )
             }
 
-            // Pin the complete displayed snapshot, not just one role:
-            // the shared probe swapper can then validate all three roles
-            // without falling back to another DataStore read.
-            val pinnedAssignmentStore = ModelAssignmentStore(
-                context = context.applicationContext,
-                snapshotOverride = assignments
-            )
-
             return inspectResolved(
                 context = context,
-                assignmentStore = pinnedAssignmentStore,
                 role = role,
                 assignment = assignment
             )
@@ -124,7 +114,6 @@ sealed interface AIModelReadiness {
 
         private suspend fun inspectResolved(
             context: Context,
-            assignmentStore: ModelAssignmentStore,
             role: ModelRole,
             assignment: com.socialsim.app.ai.model.ModelAssignment
         ): AIModelReadiness {
@@ -162,9 +151,9 @@ sealed interface AIModelReadiness {
             }
 
             /*
-             * A valid GGUF file alone is not sufficient.
-             * Confirm that the app's native local inference provider
-             * can actually generate a non-empty response.
+             * Confirm that the local llama.cpp provider library is
+             * available. initialize() loads only the shared native
+             * library; it does not load a GGUF model or run inference.
              */
             val providerResult = try {
                 withContext(Dispatchers.IO) {
@@ -186,28 +175,7 @@ sealed interface AIModelReadiness {
                 return NotConnected(
                     role = role,
                     reason = providerError.message
-                        ?: "The local llama.cpp provider is unavailable."
-                )
-            }
-
-            val generationError = try {
-                AIModelGenerationProbe.verify(
-                    context = appContext,
-                    assignmentStore = assignmentStore,
-                    role = role,
-                    expectedAssignment = assignment
-                )
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (exception: Exception) {
-                exception.message
-                    ?: "The assigned model could not complete its generation test."
-            }
-
-            if (generationError != null) {
-                return NotConnected(
-                    role = role,
-                    reason = generationError
+                        ?: "The local llama.cpp provider library is unavailable."
                 )
             }
 

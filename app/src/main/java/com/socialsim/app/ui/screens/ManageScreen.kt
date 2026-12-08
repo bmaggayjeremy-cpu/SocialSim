@@ -209,8 +209,9 @@ fun ManageScreen(
     }
 
     LaunchedEffect(selectedLocker, assignmentSnapshot) {
-        // Do not load or generate with multi-gigabyte GGUF models during
-        // ordinary app startup or while the user is viewing another locker.
+        // Readiness checks inspect assignments, GGUF headers, and the
+        // native provider library only. They never load a model or generate
+        // placeholder text, even when this locker is opened.
         if (selectedLocker != LOCKER_AUTONOMY) return@LaunchedEffect
 
         val currentAssignments = assignmentSnapshot ?: return@LaunchedEffect
@@ -955,7 +956,7 @@ private fun AutonomyLocker(
 
                 if (allRequiredModelsReady) {
                     Text(
-                        text = "READY — all required social models and the local inference provider passed readiness checks.",
+                        text = "READY — all required GGUF assignments and the local provider are available. Models load only when an actual action needs generation.",
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else {
@@ -970,7 +971,7 @@ private fun AutonomyLocker(
                     val ready = readiness is AIModelReadiness.Ready
                     val detail = when (readiness) {
                         is AIModelReadiness.Ready ->
-                            "READY — ${readiness.modelName}; local provider available."
+                            "READY — ${readiness.modelName}; GGUF and local provider checks passed. Model loads only when needed."
                         is AIModelReadiness.NotConnected ->
                             "NOT READY — ${readiness.reason}"
                         null -> "CHECKING — validating assignment, GGUF file, and local provider..."

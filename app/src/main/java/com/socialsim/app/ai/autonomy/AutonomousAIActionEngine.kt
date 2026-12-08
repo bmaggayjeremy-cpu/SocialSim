@@ -40,7 +40,7 @@ class AutonomousAIActionEngine(
 
         private const val MAX_TIMELINE_SCAN = 100
         private const val MAX_PROFILE_MEMORIES = 8
-        private const val MAX_GENERATION_TOKENS = 320
+        private const val MAX_GENERATION_TOKENS = 192
         private const val MODEL_CONTEXT_SIZE = 2048
         private const val LONELINESS_ACTIVITY_WINDOW_MILLIS =
             7L * 24L * 60L * 60L * 1000L
