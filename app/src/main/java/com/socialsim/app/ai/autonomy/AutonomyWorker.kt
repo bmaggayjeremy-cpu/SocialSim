@@ -307,7 +307,8 @@ class AutonomyWorker(
             val mediaReactionEngine =
                 MediaAwarePostReactionEngine(
                     database = database,
-                    modelSwapper = modelSwapper
+                    modelSwapper = modelSwapper,
+                    postViewStore = PostViewStore(context)
                 )
 
             // -------------------------------------------------
