@@ -356,8 +356,10 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         std::transform(modelIdentity.begin(), modelIdentity.end(), modelIdentity.begin(),
             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         state->isQwen3 = modelIdentity.find("qwen3") != std::string::npos;
-        state->isLfm3 = modelIdentity.find("lfm3") != std::string::npos ||
-            state->chatTemplate.find("enable_thinking") != std::string::npos;
+        const bool isLiquidModel = modelIdentity.find("lfm") != std::string::npos;
+        state->isLfm3 = isLiquidModel &&
+            (modelIdentity.find("lfm3") != std::string::npos ||
+             state->chatTemplate.find("enable_thinking") != std::string::npos);
         const bool chatMlTemplate =
             state->chatTemplate.find("<|im_start|>") != std::string::npos;
         progress.publish(std::string("CHAT_TEMPLATE source=GGUF family=") +
@@ -527,14 +529,24 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         std::string formattedPrompt(
             formattedBuffer.data(), static_cast<size_t>(formattedLength));
         bool lfm3ClosedThinkingPrefix = false;
-        if (state->isLfm3 &&
-            formattedPrompt.size() >= 7 &&
-            formattedPrompt.compare(formattedPrompt.size() - 7, 7, "<think>") == 0) {
-            // Fallback for older/custom LFM3 templates: close the empty
-            // thinking section before generation so the model starts its answer.
-            formattedPrompt += "</think>";
-            lfm3ClosedThinkingPrefix = true;
-            lfm3ThinkingDisabled = true;
+        if (state->isLfm3) {
+            if (formattedPrompt.size() >= 7 &&
+                formattedPrompt.compare(formattedPrompt.size() - 7, 7, "<think>") == 0) {
+                // Close a template-provided empty thinking prefix immediately.
+                formattedPrompt += "</think>\n";
+                lfm3ClosedThinkingPrefix = true;
+                lfm3ThinkingDisabled = true;
+            } else {
+                const size_t assistantPrefix = formattedPrompt.rfind("<|im_start|>assistant");
+                if (assistantPrefix != std::string::npos &&
+                    formattedPrompt.find_first_not_of(" \t\r\n", assistantPrefix + 22) == std::string::npos) {
+                    // Explicitly prefill an empty, closed think block. This prevents
+                    // LFM3 from opening an unbounded reasoning block as token one.
+                    formattedPrompt += "<think>\n</think>\n";
+                    lfm3ClosedThinkingPrefix = true;
+                    lfm3ThinkingDisabled = true;
+                }
+            }
         }
         // Any unexpected reasoning emitted despite the template switch is
         // removed before Kotlin receives output.
