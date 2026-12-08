@@ -678,13 +678,13 @@ class DirectMessageAIReplyEngine(
         while (replyLines.isNotEmpty() && replyLines.last().isBlank()) {
             replyLines.removeAt(replyLines.lastIndex)
         }
-        val signatureLine = Regex(
+        val signatureLine = Regex("""^\s*[—–-]\s*(?:[A-Z]\.\s*)?[A-Z][\p{L}.'’ -]{0,32}\s*$""")
             """^\\s*[—–-]\\s*(?:[A-Z]\\.\\s*)?[A-Z][\\p{L}.'’ -]{0,32}\\s*$"""
         )
         if (replyLines.isNotEmpty() && signatureLine.matches(replyLines.last())) {
             replyLines.removeAt(replyLines.lastIndex)
         }
-        cleaned = replyLines.joinToString("\\n").trim()
+        cleaned = replyLines.joinToString("\n").trim()
 
         if (cleaned.isBlank()) {
             return null
