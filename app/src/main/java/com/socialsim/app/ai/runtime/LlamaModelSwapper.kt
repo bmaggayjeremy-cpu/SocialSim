@@ -413,7 +413,9 @@ class LlamaModelSwapper(
                         "Initializing the local AI runtime..."
                     )
 
-                    LlamaCppBridge.initialize().getOrThrow()
+                    withContext(Dispatchers.IO) {
+                        LlamaCppBridge.initialize().getOrThrow()
+                    }
                 }
 
                 if (activeModelHandle == 0L) {
@@ -432,13 +434,13 @@ class LlamaModelSwapper(
 
                     checkAvailableMemory(localModelFile.length())
 
-                    val handle =
+                    val handle = withContext(Dispatchers.IO) {
                         LlamaCppBridge.loadModel(
-                            absoluteModelPath =
-                                localModelFile.absolutePath,
+                            absoluteModelPath = localModelFile.absolutePath,
                             contextSize = request.contextSize.coerceIn(128, 2048),
                             threadCount = 1
                         )
+                    }
 
                     if (handle == 0L) {
                         throw IllegalStateException(
@@ -473,12 +475,13 @@ class LlamaModelSwapper(
                  * Another swapper cannot unload or replace this handle
                  * until native generation has returned.
                  */
-                val nativeResult =
+                val nativeResult = withContext(Dispatchers.IO) {
                     LlamaCppBridge.generate(
                         modelHandle = activeModelHandle,
                         prompt = request.prompt,
                         maxTokens = request.maxTokens
                     )
+                }
 
                 updateStatus(
                     LlamaRuntimeState.MODEL_LOADED,
@@ -837,7 +840,7 @@ class LlamaModelSwapper(
      * because processGeneration may already hold it while switching
      * from one model role to another.
      */
-    private fun unloadActiveModelInternal() {
+    private suspend fun unloadActiveModelInternal() {
 
         if (activeModelHandle == 0L) {
             return
@@ -857,7 +860,9 @@ class LlamaModelSwapper(
 
         try {
 
-            LlamaCppBridge.unloadModel(handleToUnload)
+            withContext(Dispatchers.IO) {
+                LlamaCppBridge.unloadModel(handleToUnload)
+            }
 
             /*
              * Clear the shared state only after native unloading
