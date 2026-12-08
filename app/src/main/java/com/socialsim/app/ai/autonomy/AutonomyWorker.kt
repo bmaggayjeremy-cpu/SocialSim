@@ -14,6 +14,7 @@ import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.data.repository.PostBookmarkStore
+import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -285,7 +286,8 @@ class AutonomyWorker(
                     modelSwapper = modelSwapper,
                     relationshipMetricsStore =
                         relationshipMetricsStore,
-                    bookmarkStore = PostBookmarkStore(context)
+                    bookmarkStore = PostBookmarkStore(context),
+                    postViewStore = PostViewStore(context)
                 )
 
             val dmReplyEngine =
