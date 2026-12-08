@@ -15,6 +15,7 @@ import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.PostBookmarkStore
+import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
@@ -207,7 +208,8 @@ object LiveAutonomyRuntime {
                 database = database,
                 modelSwapper = modelSwapper,
                 relationshipMetricsStore = relationshipMetricsStore,
-                bookmarkStore = PostBookmarkStore(appContext)
+                bookmarkStore = PostBookmarkStore(appContext),
+                postViewStore = PostViewStore(appContext)
             )
 
         private val dmReplyEngine =
