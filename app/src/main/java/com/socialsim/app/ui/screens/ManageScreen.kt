@@ -231,12 +231,10 @@ fun ManageScreen(
         validationResults = updatedResults
     }
 
-    LaunchedEffect(selectedLocker, assignmentSnapshot) {
-        // Readiness checks inspect assignments, GGUF headers, and the
-        // native provider library only. They never load a model or generate
-        // placeholder text, even when this locker is opened.
-        if (selectedLocker != LOCKER_AUTONOMY) return@LaunchedEffect
-
+    LaunchedEffect(assignmentSnapshot) {
+        // Keep the Manage-home summary accurate as soon as assignments are
+        // available. These checks inspect assigned GGUFs only; the optional
+        // Local HTTP Server is deliberately not part of model readiness.
         val currentAssignments = assignmentSnapshot ?: return@LaunchedEffect
         val updatedReadiness = mutableMapOf<ModelRole, AIModelReadiness>()
         readinessResults = emptyMap()
@@ -1316,14 +1314,35 @@ private fun AutonomyLocker(
                     style = MaterialTheme.typography.bodyMedium
                 )
 
-                Text(
-                    text = "Live runtime: $liveAutonomyStatus",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (
-                        liveAutonomyStatus.contains("failed", ignoreCase = true) ||
-                        liveAutonomyStatus.contains("error", ignoreCase = true)
-                    ) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                val autonomyStatusColor = when {
+                    liveAutonomyStatus.contains("failed", ignoreCase = true) ||
+                        liveAutonomyStatus.contains("error", ignoreCase = true) ||
+                        liveAutonomyStatus.contains("timed out", ignoreCase = true) ->
+                        MaterialTheme.colorScheme.errorContainer
+                    liveAutonomyStatus.contains("paused", ignoreCase = true) ||
+                        liveAutonomyStatus.contains("turned off", ignoreCase = true) ->
+                        MaterialTheme.colorScheme.surfaceVariant
+                    else -> MaterialTheme.colorScheme.primaryContainer
+                }
+                val autonomyStatusTextColor = when {
+                    autonomyStatusColor == MaterialTheme.colorScheme.errorContainer ->
+                        MaterialTheme.colorScheme.onErrorContainer
+                    autonomyStatusColor == MaterialTheme.colorScheme.primaryContainer ->
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = autonomyStatusColor,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = "Global Autonomy: $liveAutonomyStatus",
+                        modifier = Modifier.padding(10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = autonomyStatusTextColor
+                    )
+                }
 
                 if (!autonomySettings.isEnabled) {
                     Text(
