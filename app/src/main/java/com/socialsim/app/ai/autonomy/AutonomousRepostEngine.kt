@@ -8,6 +8,7 @@ import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.repository.MemoryRepository
+import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.RelationshipRepository
 import com.socialsim.app.data.repository.SocialSimulationRepository
 import kotlinx.coroutines.flow.first
@@ -22,7 +23,8 @@ import java.util.Locale
  */
 class AutonomousRepostEngine(
     private val database: AppDatabase,
-    private val modelSwapper: LlamaModelSwapper
+    private val modelSwapper: LlamaModelSwapper,
+    private val postViewStore: PostViewStore
 ) {
 
     companion object {
@@ -63,6 +65,20 @@ class AutonomousRepostEngine(
             relationshipRepository = relationshipRepository
         )
 
+    private suspend fun recordAutonomyPostView(postId: String) {
+        val post = postDao.getById(postId) ?: return
+        val interactionCount = (
+            post.likeCount.toLong() +
+                post.repostCount.toLong() +
+                post.replyCount.toLong()
+            ).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0)
+        try {
+            postViewStore.recordAutonomyView(postId, interactionCount)
+        } catch (_: Exception) {
+            // View telemetry must never prevent an autonomous repost.
+        }
+    }
+
     suspend fun tryRepost(
         characterId: String
     ): Boolean {
@@ -101,6 +117,10 @@ class AutonomousRepostEngine(
             .sortedByDescending { it.createdAt }
             .take(MAX_CANDIDATES)
             .toList()
+
+        for (candidate in candidates) {
+            recordAutonomyPostView(candidate.id)
+        }
 
         if (candidates.isEmpty()) return false
 
@@ -230,6 +250,7 @@ class AutonomousRepostEngine(
         }
 
         if (!created) return false
+        recordAutonomyPostView(originalPost.id)
 
         simulationRepository.recordActivity(
             characterId = character.id,
