@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -61,10 +63,20 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
+      - name: Update rolling Debug release tag
+        if: success()
+        run: |
+          git tag -f latest-debug "$GITHUB_SHA"
+          git push origin refs/tags/latest-debug --force
+
+      - name: Publish Debug APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
         if: success()
         with:
-          name: SocialSim-debug-apk
-          retention-days: 3
-          path: app/build/outputs/apk/debug/*.apk
+          tag_name: latest-debug
+          name: SocialSim Latest Debug
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: app/build/outputs/apk/debug/app-debug.apk
