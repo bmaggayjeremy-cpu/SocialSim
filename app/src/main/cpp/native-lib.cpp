@@ -177,7 +177,7 @@ struct ScopedLlamaBatch {
 
 int32_t decodeTokenBatch(llama_context* context, const llama_token* tokens,
                          int32_t tokenCount, llama_pos firstPosition,
-                         bool outputFinalLogits) {
+                         bool outputFinalLogits, const char* stageName) {
     if (!context || !tokens || tokenCount <= 0) return -1;
     ScopedLlamaBatch ownedBatch(tokenCount);
     if (!ownedBatch.valid(tokenCount)) {
@@ -194,13 +194,13 @@ int32_t decodeTokenBatch(llama_context* context, const llama_token* tokens,
         batch.logits[i] = (outputFinalLogits && i == tokenCount - 1) ? 1 : 0;
     }
     const auto decodeStarted = std::chrono::steady_clock::now();
-    LOG_INFO("STAGE=PROMPT_DECODE BEFORE llama_decode tokens=%d first_position=%d",
-        tokenCount, static_cast<int>(firstPosition));
+    LOG_INFO("STAGE=%s BEFORE llama_decode tokens=%d first_position=%d",
+        stageName, tokenCount, static_cast<int>(firstPosition));
     const int32_t decodeResult = llama_decode(context, batch);
     const auto decodeElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - decodeStarted).count();
-    LOG_INFO("STAGE=PROMPT_DECODE AFTER llama_decode result=%d elapsed_ms=%lld",
-        decodeResult, static_cast<long long>(decodeElapsed));
+    LOG_INFO("STAGE=%s AFTER llama_decode result=%d elapsed_ms=%lld",
+        stageName, decodeResult, static_cast<long long>(decodeElapsed));
     return decodeResult;
 }
 }
@@ -343,7 +343,8 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             const bool outputFinalPromptLogits = chunkIndex == chunkCount - 1;
             const int32_t promptStatus = decodeTokenBatch(
                 state->context, tokens.data() + tokenOffset, chunkTokens,
-                static_cast<llama_pos>(tokenOffset), outputFinalPromptLogits
+                static_cast<llama_pos>(tokenOffset), outputFinalPromptLogits,
+                "PROMPT_DECODE"
             );
             if (promptStatus != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
