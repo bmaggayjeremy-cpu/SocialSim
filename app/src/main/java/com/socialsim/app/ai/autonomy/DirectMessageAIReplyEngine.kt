@@ -679,8 +679,6 @@ class DirectMessageAIReplyEngine(
             replyLines.removeAt(replyLines.lastIndex)
         }
         val signatureLine = Regex("""^\s*[—–-]\s*(?:[A-Z]\.\s*)?[A-Z][\p{L}.'’ -]{0,32}\s*$""")
-            """^\\s*[—–-]\\s*(?:[A-Z]\\.\\s*)?[A-Z][\\p{L}.'’ -]{0,32}\\s*$"""
-        )
         if (replyLines.isNotEmpty() && signatureLine.matches(replyLines.last())) {
             replyLines.removeAt(replyLines.lastIndex)
         }
