@@ -11,6 +11,21 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <ctime>
+#include <time.h>
+#include <sys/auxv.h>
+#if defined(__aarch64__)
+#include <asm/hwcap.h>
+#ifndef HWCAP_FPHP
+#define HWCAP_FPHP (1UL << 9)
+#endif
+#ifndef HWCAP_ASIMDHP
+#define HWCAP_ASIMDHP (1UL << 10)
+#endif
+#ifndef HWCAP_ASIMDDP
+#define HWCAP_ASIMDDP (1UL << 20)
+#endif
+#endif
 
 #define LOG_TAG "SocialSimLlama"
 #define LOG_ERROR(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -39,6 +54,7 @@ int64_t nowNanos() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+struct NativeProgressSink;
 struct ModelState {
     llama_model* model = nullptr;
     llama_context* context = nullptr;
@@ -47,6 +63,11 @@ struct ModelState {
     std::mutex generationMutex;
     std::atomic<int64_t> deadlineNanos{0};
     std::atomic<bool> abortCallbackFired{false};
+    std::atomic<uint64_t> abortCallbackCalls{0};
+    std::atomic<int64_t> decodeStartNanos{0};
+    std::atomic<int64_t> decodeStartCpuNanos{0};
+    std::atomic<int64_t> lastProgressPublishNanos{0};
+    std::atomic<NativeProgressSink*> progressSink{nullptr};
     std::atomic<bool> closing{false};
     ~ModelState() {
         if (sampler) llama_sampler_free(sampler);
@@ -109,11 +130,33 @@ bool modelLoadProgress(float progress, void* data) {
     }
     return true;
 }
+int64_t threadCpuNanos() {
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
 bool abortOnDeadline(void* data) {
     auto* state = static_cast<ModelState*>(data);
     if (!state) return true;
+    const uint64_t calls = state->abortCallbackCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    const int64_t now = nowNanos();
+    int64_t last = state->lastProgressPublishNanos.load(std::memory_order_relaxed);
+    if (now - last >= 1000000000LL &&
+        state->lastProgressPublishNanos.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+        auto* sink = state->progressSink.load(std::memory_order_acquire);
+        if (sink) {
+            const int64_t startWall = state->decodeStartNanos.load(std::memory_order_relaxed);
+            const int64_t startCpu = state->decodeStartCpuNanos.load(std::memory_order_relaxed);
+            const int64_t cpuNow = threadCpuNanos();
+            const double wallSeconds = startWall > 0 ? (now - startWall) / 1.0e9 : 0.0;
+            const double cpuSeconds = startCpu > 0 && cpuNow >= startCpu ? (cpuNow - startCpu) / 1.0e9 : 0.0;
+            sink->publish("DECODE_PROGRESS calls=" + std::to_string(calls) +
+                " wall=" + std::to_string(wallSeconds) + "s cpu=" +
+                std::to_string(cpuSeconds) + "s");
+        }
+    }
     const int64_t deadline = state->deadlineNanos.load(std::memory_order_relaxed);
-    const bool expired = deadline > 0 && nowNanos() >= deadline;
+    const bool expired = deadline > 0 && now >= deadline;
     if (expired) state->abortCallbackFired.store(true, std::memory_order_relaxed);
     return expired;
 }
@@ -218,14 +261,47 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
     env->ReleaseStringUTFChars(modelPath, chars);
     if (path.empty()) return 0;
     try {
-        initializeBackend();
         NativeProgressSink progress(env);
+        const unsigned long hwcap = getauxval(AT_HWCAP);
+#if defined(__aarch64__)
+        const bool hasDotprod = (hwcap & HWCAP_ASIMDDP) != 0;
+        const bool hasFp16 = (hwcap & (HWCAP_ASIMDHP | HWCAP_FPHP)) ==
+            (HWCAP_ASIMDHP | HWCAP_FPHP);
+#else
+        const bool hasDotprod = false;
+        const bool hasFp16 = false;
+#endif
+        if (!hasDotprod || !hasFp16) {
+            const std::string reason = "CPU_FEATURE_ERROR dotprod=" +
+                std::string(hasDotprod ? "yes" : "no") + " fp16=" +
+                (hasFp16 ? "yes" : "no") +
+                " required=dotprod+fp16; model not loaded";
+            progress.publish(reason);
+            LOG_ERROR("%s", reason.c_str());
+            return 0;
+        }
+        initializeBackend();
+        LOG_INFO("llama.cpp system info: %s", llama_print_system_info());
         progress.publish("OPENING_GGUF");
         auto state = std::make_shared<ModelState>();
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = 0;
         mp.progress_callback = modelLoadProgress;
         mp.progress_callback_user_data = &progress;
+        const int32_t effectiveThreads = std::max(1, std::min(MAX_NATIVE_THREADS, static_cast<int32_t>(threadCount)));
+#if defined(__OPTIMIZE__) && defined(NDEBUG)
+        const char* optimizedBuild = "yes";
+#else
+        const char* optimizedBuild = "no";
+#endif
+        const char* mmapMode = (mp.load_mode == LLAMA_LOAD_MODE_MMAP ||
+            mp.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK) ? "yes" :
+            (mp.load_mode == LLAMA_LOAD_MODE_NONE ? "no" : "auto");
+        progress.publish(std::string("NATIVE optimized=") + optimizedBuild +
+            " dotprod=" + (hasDotprod ? "yes" : "no") +
+            " fp16=" + (hasFp16 ? "yes" : "no") +
+            " threads=" + std::to_string(effectiveThreads) +
+            " mmap=" + mmapMode);
         state->model = llama_model_load_from_file(path.c_str(), mp);
         if (!state->model) { LOG_ERROR("Could not load GGUF model."); return 0; }
         state->vocab = llama_model_get_vocab(state->model);
@@ -237,7 +313,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         cp.n_ctx = std::min<uint32_t>(static_cast<uint32_t>(contextSize), MAX_CONTEXT_SIZE);
         cp.n_batch = std::min(cp.n_ctx, MAX_LOGICAL_BATCH);
         cp.n_ubatch = std::min(cp.n_batch, MAX_PHYSICAL_BATCH);
-        cp.n_threads = std::max(1, std::min(MAX_NATIVE_THREADS, static_cast<int32_t>(threadCount)));
+        cp.n_threads = effectiveThreads;
         cp.n_threads_batch = cp.n_threads;
         if (!cp.n_ctx || !cp.n_batch || !cp.n_ubatch ||
             cp.n_ubatch > cp.n_batch || cp.n_batch > cp.n_ctx ||
@@ -290,19 +366,50 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         return resultJson(env, false, false, "VALIDATION", "Model is unloading.", "");
     const int64_t deadline = nowNanos() + GENERATION_TIMEOUT_MS * 1000000LL;
     state->abortCallbackFired.store(false, std::memory_order_relaxed);
+    state->abortCallbackCalls.store(0, std::memory_order_relaxed);
     state->deadlineNanos.store(deadline, std::memory_order_relaxed);
     struct ResetDeadline {
         ModelState* state;
-        ~ResetDeadline() { state->deadlineNanos.store(0, std::memory_order_relaxed); }
+        ~ResetDeadline() {
+            state->progressSink.store(nullptr, std::memory_order_release);
+            state->deadlineNanos.store(0, std::memory_order_relaxed);
+        }
     } reset{state.get()};
+
+    int32_t promptTokenCount = 0;
+    int32_t generatedTokenCount = 0;
+    int64_t promptElapsedMs = 0;
+    int64_t generatedElapsedMs = 0;
+    auto promptStarted = std::chrono::steady_clock::time_point{};
+    auto generatedStarted = std::chrono::steady_clock::time_point{};
+    bool promptTimerStarted = false;
+    bool generatedTimerStarted = false;
+    auto timingSummary = [&]() {
+        const int64_t pms = promptTimerStarted
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - promptStarted).count()
+            : promptElapsedMs;
+        const int64_t gms = generatedTimerStarted
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - generatedStarted).count()
+            : generatedElapsedMs;
+        const double tps = gms > 0 ? generatedTokenCount * 1000.0 / gms : 0.0;
+        return "prompt_tokens=" + std::to_string(promptTokenCount) +
+            " prompt_ms=" + std::to_string(pms) +
+            " generated_tokens=" + std::to_string(generatedTokenCount) +
+            " generated_ms=" + std::to_string(gms) +
+            " tokens_per_sec=" + std::to_string(tps) +
+            " abort_calls=" + std::to_string(state->abortCallbackCalls.load(std::memory_order_relaxed));
+    };
 
     Stage stage = Stage::TOKENIZING;
     auto expired = [&] { return nowNanos() >= deadline; };
     auto fail = [&](const std::string& msg, bool timeout = false) {
         stage = timeout ? Stage::TIMED_OUT : Stage::ERROR;
         if (timeout) progress.publish("TIMED_OUT " + msg);
-        LOG_ERROR("Generation %s: %s", stageName(stage), msg.c_str());
-        return resultJson(env, false, timeout, stageName(stage), msg, "");
+        const std::string detailed = msg + " | " + timingSummary();
+        LOG_ERROR("Generation %s: %s", stageName(stage), detailed.c_str());
+        return resultJson(env, false, timeout, stageName(stage), detailed, "");
     };
     try {
         progress.publish("TOKENIZING");
@@ -316,6 +423,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             tokens.data(), needed, true, true);
         if (count <= 0) return fail("Prompt tokenization failed.");
         tokens.resize(static_cast<size_t>(count));
+        promptTokenCount = count;
         progress.publish("TOKENIZING nTokens=" + std::to_string(count));
         if (expired()) return fail("Deadline reached during tokenization.", true);
 
@@ -327,6 +435,13 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         llama_memory_clear(llama_get_memory(state->context), true);
         llama_sampler_reset(state->sampler);
         stage = Stage::PROMPT_DECODE;
+        promptStarted = std::chrono::steady_clock::now();
+        promptTimerStarted = true;
+        state->decodeStartNanos.store(nowNanos(), std::memory_order_relaxed);
+        state->decodeStartCpuNanos.store(threadCpuNanos(), std::memory_order_relaxed);
+        state->lastProgressPublishNanos.store(
+            state->decodeStartNanos.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        state->progressSink.store(&progress, std::memory_order_release);
         const int32_t chunkCapacity = static_cast<int32_t>(batch);
         const int32_t chunkCount = (count + chunkCapacity - 1) / chunkCapacity;
         for (int32_t chunkIndex = 0; chunkIndex < chunkCount; ++chunkIndex) {
@@ -357,10 +472,15 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             }
         }
 
+        promptElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - promptStarted).count();
+        promptTimerStarted = false;
         const uint32_t remaining = ctx - static_cast<uint32_t>(count);
         const int32_t limit = static_cast<int32_t>(std::min(static_cast<uint32_t>(maxTokens), remaining));
         if (limit <= 0) return fail("No context capacity remains for generated tokens.");
         std::string output;
+        generatedStarted = std::chrono::steady_clock::now();
+        generatedTimerStarted = true;
         for (int32_t i = 0; i < limit; ++i) {
             progress.publish("TOKEN_GEN " + std::to_string(i + 1) + "/" + std::to_string(limit));
             if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
@@ -369,9 +489,14 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             const llama_token token = llama_sampler_sample(state->sampler, state->context, -1);
             if (token == LLAMA_TOKEN_NULL) return fail("Sampler returned LLAMA_TOKEN_NULL.");
             if (llama_vocab_is_eog(state->vocab, token)) {
+                generatedElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - generatedStarted).count();
+                generatedTimerStarted = false;
                 stage = Stage::COMPLETE;
-                return resultJson(env, true, false, stageName(stage), "End-of-generation token received.", output);
+                return resultJson(env, true, false, stageName(stage),
+                    "End-of-generation token received. | " + timingSummary(), output);
             }
+            ++generatedTokenCount;
             output += tokenText(state->vocab, token);
             if (i + 1 >= limit) break;
             if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
@@ -388,8 +513,12 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
                 return fail("llama_decode(token) returned status " + std::to_string(status) + ".");
             }
         }
+        generatedElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - generatedStarted).count();
+        generatedTimerStarted = false;
         stage = Stage::COMPLETE;
-        return resultJson(env, true, false, stageName(stage), "Generation completed at token limit.", output);
+        return resultJson(env, true, false, stageName(stage),
+            "Generation completed at token limit. | " + timingSummary(), output);
     } catch (const std::exception& e) {
         return fail(std::string("Native exception: ") + e.what(), expired());
     } catch (...) { return fail("Unknown native generation failure.", expired()); }

@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(socialsim_llama LANGUAGES C CXX)
+
+# Keep the APK debug-signed, but always compile native llama.cpp code optimized.
+set(CMAKE_BUILD_TYPE Release CACHE STRING "Native CMake build type" FORCE)
 include(FetchContent)
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(GGML_CPU ON CACHE BOOL "" FORCE)
 set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
-set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
+set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
