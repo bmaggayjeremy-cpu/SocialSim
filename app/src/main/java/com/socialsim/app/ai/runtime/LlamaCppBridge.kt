@@ -31,12 +31,31 @@ object LlamaCppBridge {
 
     fun isAvailable(): Boolean = libraryLoaded
 
+    @JvmStatic
+    fun onNativeProgress(message: String) {
+        val loading = message.startsWith("OPENING_GGUF") ||
+            message.startsWith("LOADING_MODEL") ||
+            message.startsWith("INIT_CONTEXT") ||
+            message.startsWith("MODEL_READY")
+        LlamaRuntimeStatusHub.publish(
+            LlamaRuntimeStatus(
+                state = if (loading) LlamaRuntimeState.LOADING_MODEL else LlamaRuntimeState.GENERATING,
+                message = message,
+                activeModelName = null
+            )
+        )
+    }
+
     fun loadModel(absoluteModelPath: String, contextSize: Int, threadCount: Int): Long {
         check(libraryLoaded) { "Native AI library is not initialized." }
         require(absoluteModelPath.isNotBlank()) { "Model path cannot be empty." }
-        require(contextSize in 128..4096) { "Context size must be between 128 and 4096." }
+        require(contextSize > 0) { "Context size must be positive." }
         require(threadCount > 0) { "Thread count must be positive." }
-        return nativeLoadModel(absoluteModelPath, contextSize, threadCount)
+        return nativeLoadModel(
+            absoluteModelPath,
+            contextSize.coerceIn(128, 2048),
+            threadCount.coerceIn(1, 4)
+        )
     }
 
     fun generate(modelHandle: Long, prompt: String, maxTokens: Int): LlamaNativeGenerationResult {
