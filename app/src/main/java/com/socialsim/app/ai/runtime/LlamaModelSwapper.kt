@@ -399,8 +399,8 @@ class LlamaModelSwapper(
                         LlamaCppBridge.loadModel(
                             absoluteModelPath =
                                 localModelFile.absolutePath,
-                            contextSize = request.contextSize,
-                            threadCount = request.threadCount
+                            contextSize = request.contextSize.coerceIn(128, 2048),
+                            threadCount = request.threadCount.coerceIn(1, 4)
                         )
 
                     if (handle == 0L) {
