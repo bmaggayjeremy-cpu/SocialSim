@@ -270,10 +270,10 @@ object LiveAutonomyRuntime {
 
                 settingsStore.settings.collect { settings ->
                     if (settings.isEnabled && previousEnabled != true) {
-                        LiveAutonomyRuntime.updateStatus("Global Autonomy enabled — starting an immediate character-by-character cycle.")
+                        LiveAutonomyRuntime.updateStatus("Active — Starting an immediate character-by-character cycle.")
                         refreshRequests.trySend(Unit)
                     } else if (!settings.isEnabled) {
-                        LiveAutonomyRuntime.updateStatus("Global Autonomy is turned off.")
+                        LiveAutonomyRuntime.updateStatus("Paused — Global Autonomy is turned off.")
                     }
 
                     previousEnabled = settings.isEnabled
@@ -298,7 +298,24 @@ object LiveAutonomyRuntime {
                         continue
                     }
 
+                    LiveAutonomyRuntime.updateStatus("Active — Running autonomy cycle...")
                     runOneCycle()
+
+                    if (settingsStore.settings.first().isEnabled) {
+                        val statusAfterCycle = LiveAutonomyRuntime.status.value
+                        val hasFailure = statusAfterCycle.contains("failed", true) ||
+                            statusAfterCycle.contains("error", true) ||
+                            statusAfterCycle.contains("timed out", true)
+                        if (hasPendingDmWork()) {
+                            LiveAutonomyRuntime.updateStatus(
+                                "Active — Waiting for a queued DM reply to finish."
+                            )
+                        } else if (!hasFailure) {
+                            LiveAutonomyRuntime.updateStatus(
+                                "Active — Idle / Waiting for next cycle."
+                            )
+                        }
+                    }
 
                     // A queued wake-up interrupts this delay without cancelling a cycle.
                     waitMillis = Random.nextLong(
@@ -781,7 +798,7 @@ object LiveAutonomyRuntime {
                         return@withLock
                     }
 
-                    LiveAutonomyRuntime.updateStatus("Checking ${eligible.size} eligible AI character(s)...")
+                    LiveAutonomyRuntime.updateStatus("Active — Running cycle for ${eligible.size} eligible AI character(s)...")
 
                     // Limit each foreground pass to two characters and rotate
                     // the starting point so larger rosters remain fair.
