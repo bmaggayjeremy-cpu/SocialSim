@@ -470,7 +470,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         if (formattedSize <= 0) {
             return fail("llama.cpp could not apply the GGUF's embedded chat template.");
         }
-        std::vector<char> formattedBuffer(static_cast<size_t>(formattedSize) + 1, '\\0');
+        std::vector<char> formattedBuffer(static_cast<size_t>(formattedSize) + 1, '\0');
         const int32_t formattedLength = llama_chat_apply_template(
             state->chatTemplate.c_str(), messages, 2, true,
             formattedBuffer.data(), static_cast<int32_t>(formattedBuffer.size()));
