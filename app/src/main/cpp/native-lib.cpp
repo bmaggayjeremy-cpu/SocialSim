@@ -491,14 +491,30 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             {"system", systemMessage.c_str()},
             {"user", userMessage.c_str()}
         };
+        std::string effectiveChatTemplate = state->chatTemplate;
+        bool lfm3ThinkingDisabled = false;
+        if (state->isLfm3) {
+            // Liquid AI's LFM3 template supports enable_thinking; llama.cpp's
+            // C API does not expose template kwargs, so set its default false.
+            const std::string thinkingDefault = "enable_thinking | default(true)";
+            const size_t thinkingDefaultPosition = effectiveChatTemplate.find(thinkingDefault);
+            if (thinkingDefaultPosition != std::string::npos) {
+                effectiveChatTemplate.replace(
+                    thinkingDefaultPosition,
+                    thinkingDefault.size(),
+                    "enable_thinking | default(false)");
+                lfm3ThinkingDisabled = true;
+            }
+        }
+
         const int32_t formattedSize = llama_chat_apply_template(
-            state->chatTemplate.c_str(), messages, 2, true, nullptr, 0);
+            effectiveChatTemplate.c_str(), messages, 2, true, nullptr, 0);
         if (formattedSize <= 0) {
             return fail("llama.cpp could not apply the GGUF's embedded chat template.");
         }
         std::vector<char> formattedBuffer(static_cast<size_t>(formattedSize) + 1, '\0');
         const int32_t formattedLength = llama_chat_apply_template(
-            state->chatTemplate.c_str(), messages, 2, true,
+            effectiveChatTemplate.c_str(), messages, 2, true,
             formattedBuffer.data(), static_cast<int32_t>(formattedBuffer.size()));
         if (formattedLength <= 0 ||
             formattedLength > static_cast<int32_t>(formattedBuffer.size())) {
@@ -506,13 +522,25 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         }
         std::string formattedPrompt(
             formattedBuffer.data(), static_cast<size_t>(formattedLength));
-        // Do not add LFM3's optional <think> assistant prefix for short social replies.
-        // Any reasoning block emitted despite that is removed before Kotlin receives output.
+        bool lfm3ClosedThinkingPrefix = false;
+        if (state->isLfm3 && !lfm3ThinkingDisabled &&
+            formattedPrompt.size() >= 7 &&
+            formattedPrompt.compare(formattedPrompt.size() - 7, 7, "<think>") == 0) {
+            // Fallback for older/custom LFM3 templates: close the empty
+            // thinking section before generation so the model starts its answer.
+            formattedPrompt += "</think>";
+            lfm3ClosedThinkingPrefix = true;
+            lfm3ThinkingDisabled = true;
+        }
+        // Any unexpected reasoning emitted despite the template switch is
+        // removed before Kotlin receives output.
         progress.publish(std::string("CHAT_FORMAT_APPLIED family=") +
-            (state->chatTemplate.find("<|im_start|>") != std::string::npos
+            (effectiveChatTemplate.find("<|im_start|>") != std::string::npos
                 ? "ChatML" : "model-native") +
             " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no") +
-            " lfm3_thinking_prefix=no lfm3_think_filter=yes");
+            " lfm3_thinking_disabled=" + (lfm3ThinkingDisabled ? "yes" : "no") +
+            " lfm3_closed_prefix_fallback=" + (lfm3ClosedThinkingPrefix ? "yes" : "no") +
+            " lfm3_think_filter=yes");
 
         progress.publish("TOKENIZING");
         if (formattedPrompt.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
@@ -578,7 +606,12 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             std::chrono::steady_clock::now() - promptStarted).count();
         promptTimerStarted = false;
         const uint32_t remaining = ctx - static_cast<uint32_t>(count);
-        const int32_t limit = static_cast<int32_t>(std::min(static_cast<uint32_t>(maxTokens), remaining));
+        constexpr uint32_t MAX_GENERATION_TOKENS = 512;
+        const uint32_t requestedLimit = std::min(
+            static_cast<uint32_t>(maxTokens), MAX_GENERATION_TOKENS);
+        const int32_t limit = static_cast<int32_t>(std::min(requestedLimit, remaining));
+        progress.publish("GENERATION_BUDGET requested=" + std::to_string(maxTokens) +
+            " effective=" + std::to_string(limit) + " hard_cap=512");
         if (limit <= 0) return fail("No context capacity remains for generated tokens.");
         std::string output;
         generatedStarted = std::chrono::steady_clock::now();
@@ -590,7 +623,8 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             progress.publish("SAMPLING");
             const llama_token token = llama_sampler_sample(state->sampler, state->context, -1);
             if (token == LLAMA_TOKEN_NULL) return fail("Sampler returned LLAMA_TOKEN_NULL.");
-            if (llama_vocab_is_eog(state->vocab, token)) {
+            const std::string piece = tokenText(state->vocab, token);
+            if (llama_vocab_is_eog(state->vocab, token) || piece == "<|im_end|>") {
                 generatedElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - generatedStarted).count();
                 generatedTimerStarted = false;
@@ -599,7 +633,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
                     "End-of-generation token received. | " + timingSummary(), stripThinkingBlocks(output));
             }
             ++generatedTokenCount;
-            output += tokenText(state->vocab, token);
+            output += piece;
             if (i + 1 >= limit) break;
             if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
             stage = Stage::TOKEN_LOOP;
