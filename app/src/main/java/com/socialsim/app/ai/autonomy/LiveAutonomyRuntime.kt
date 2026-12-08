@@ -783,12 +783,22 @@ object LiveAutonomyRuntime {
 
                     LiveAutonomyRuntime.updateStatus("Checking ${eligible.size} eligible AI character(s)...")
 
+                    // Limit each foreground pass to two characters and rotate
+                    // the starting point so larger rosters remain fair.
+                    val cycleEligible = if (eligible.size <= 2) {
+                        eligible
+                    } else {
+                        val offset = nextCharacterIndex % eligible.size
+                        nextCharacterIndex = (offset + 2) % eligible.size
+                        (eligible.drop(offset) + eligible.take(offset)).take(2)
+                    }
+
                     /*
                      * Process pending human DMs before ordinary actions.
                      * Each character's reply engine searches all of that
                      * character's conversations for unanswered messages.
                      */
-                    for (character in eligible) {
+                    for (character in cycleEligible) {
                         if (!settingsStore.settings.first().isEnabled) {
                             return@withLock
                         }
@@ -799,6 +809,17 @@ object LiveAutonomyRuntime {
 
                         try {
                             replyPendingMessages(character.id)
+                            val nativeStatus = modelSwapper.status.value
+                            if (
+                                nativeStatus.state == com.socialsim.app.ai.runtime.LlamaRuntimeState.ERROR &&
+                                (nativeStatus.message.contains("TIMED_OUT", ignoreCase = true) ||
+                                    nativeStatus.message.contains("timed out", ignoreCase = true) ||
+                                    nativeStatus.message.contains("deadline", ignoreCase = true))
+                            ) {
+                                LiveAutonomyRuntime.updateStatus("DM generation timed out; cooling down for 18 seconds.")
+                                delay(18_000L)
+                                return@withLock
+                            }
                         } catch (exception: CancellationException) {
                             throw exception
                         } catch (_: Exception) {
@@ -826,7 +847,7 @@ object LiveAutonomyRuntime {
                      * to eligible image/video attachments.
                      */
                     if (pendingMediaPostReaction.getAndSet(false)) {
-                        for (character in eligible) {
+                        for (character in cycleEligible) {
                             if (!settingsStore.settings.first().isEnabled) {
                                 return@withLock
                             }
@@ -886,16 +907,7 @@ object LiveAutonomyRuntime {
                      */
                     val actedCharacters = linkedMapOf<String, CharacterEntity>()
 
-                    val orderedEligible = if (eligible.size <= 1) {
-                        eligible
-                    } else {
-                        val offset = nextCharacterIndex % eligible.size
-                        (eligible.drop(offset) + eligible.take(offset)).also {
-                            nextCharacterIndex = (offset + 1) % eligible.size
-                        }
-                    }
-
-                    for (character in orderedEligible) {
+                    for (character in cycleEligible) {
                         if (!settingsStore.settings.first().isEnabled) return@withLock
                         if (hasPendingDmWork()) return@withLock
 
@@ -929,7 +941,16 @@ object LiveAutonomyRuntime {
                         } catch (exception: CancellationException) {
                             throw exception
                         } catch (exception: Exception) {
-                            LiveAutonomyRuntime.updateStatus("${character.displayName}: action failed — ${exception.message ?: exception.javaClass.simpleName}")
+                            val failureMessage = exception.message ?: exception.javaClass.simpleName
+                            LiveAutonomyRuntime.updateStatus("${character.displayName}: action failed — $failureMessage")
+                            if (failureMessage.contains("TIMED_OUT", ignoreCase = true) ||
+                                failureMessage.contains("timed out", ignoreCase = true) ||
+                                failureMessage.contains("deadline", ignoreCase = true)
+                            ) {
+                                LiveAutonomyRuntime.updateStatus("${character.displayName}: generation timed out; cooling down for 18 seconds.")
+                                delay(18_000L)
+                                return@withLock
+                            }
                             continue
                         } finally {
                             actionWatchdog.cancel()
@@ -1024,19 +1045,9 @@ object LiveAutonomyRuntime {
                     return
                 }
 
-                var replied: Boolean
-
-                do {
-                    if (!settingsStore.settings.first().isEnabled) {
-                        break
-                    }
-
-                    replied =
-                        dmReplyEngine.replyToLatestIncomingMessage(
-                            characterId
-                        )
-
-                } while (replied)
+                if (settingsStore.settings.first().isEnabled) {
+                    dmReplyEngine.replyToLatestIncomingMessage(characterId)
+                }
 
             } finally {
                 if (
