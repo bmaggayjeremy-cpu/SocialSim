@@ -504,6 +504,7 @@ fun ManageScreen(
                     activeModelName = runtimeStatus.activeModelName,
                     manualCycleRunning = manualCycleRunning,
                     manualCycleMessage = manualCycleMessage,
+                    liveAutonomyStatus = liveAutonomyStatus,
                     onGlobalAutonomyChanged = { enabled ->
                         scope.launch {
                             autonomySettingsStore.setGlobalEnabled(enabled)
@@ -921,6 +922,7 @@ private fun AutonomyLocker(
     activeModelName: String?,
     manualCycleRunning: Boolean,
     manualCycleMessage: String,
+    liveAutonomyStatus: String,
     onGlobalAutonomyChanged: (Boolean) -> Unit,
     onIntervalChanged: (Int) -> Unit,
     onCatchUpChanged: (Boolean) -> Unit,
