@@ -78,7 +78,8 @@ class AutonomousAIActionEngine(
         val post: PostEntity,
         val score: Double,
         val authorName: String,
-        val relationshipDescription: String
+        val relationshipDescription: String,
+        val isPriorityHumanReply: Boolean = false
     )
 
     private data class ScoredAccount(
@@ -230,7 +231,7 @@ class AutonomousAIActionEngine(
             } else {
                 append("No candidate post. ")
             }
-            if (selectedPost != null && selectedPost.post.id in priorityHumanReplyIds) {
+            if (selectedPost != null && selectedPost.isPriorityHumanReply) {
                 append("This is a recent human reply to your own post. Acknowledge it naturally; choose COMMENT to reply or LIKE to acknowledge. ")
             } else {
                 append("Pick POST/LIKE/COMMENT/REPOST/BOOKMARK. ")
@@ -709,7 +710,7 @@ class AutonomousAIActionEngine(
 
         for (reply in timeline) {
             if (
-                reply.parentPostId !in ownRecentPostIds ||
+                reply.parentPostId.isNullOrBlank() || reply.parentPostId !in ownRecentPostIds ||
                 reply.authorAccountId == ownAccountId ||
                 reply.createdAt < replyWindowStart ||
                 reply.id in alreadyAnsweredReplyIds
@@ -814,14 +815,15 @@ class AutonomousAIActionEngine(
                         authorCharacter?.displayName
                             ?: authorAccount.displayName,
                     relationshipDescription =
-                        describeRelationship(relationship)
+                        describeRelationship(relationship),
+                    isPriorityHumanReply = post.id in priorityHumanReplyIds
                 )
             )
         }
 
         return scored
             .sortedWith(
-                compareByDescending<ScoredPost> { it.post.id in priorityHumanReplyIds }
+                compareByDescending<ScoredPost> { it.isPriorityHumanReply }
                     .thenByDescending { it.score }
                     .thenByDescending { it.post.createdAt }
             )
