@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -74,6 +75,8 @@ class LlamaModelSwapper(
     }
 
     private val appContext = context.applicationContext
+    private val localLlmServerStore = LocalLlmServerStore(appContext)
+    private val localLlmServerBridge = LocalLlmServerBridge()
 
     private val modelDirectory =
         File(appContext.filesDir, "models")
@@ -341,7 +344,34 @@ class LlamaModelSwapper(
          * No other LlamaModelSwapper instance can load, generate
          * with, or unload the native model until this block exits.
          */
-        return withNativeModelLock(request.priority) {
+        return withContext(Dispatchers.IO) {
+            withNativeModelLock(request.priority) {
+                val serverSettings = localLlmServerStore.settings.first()
+                if (serverSettings.enabled) {
+                    try {
+                        updateStatus(
+                            LlamaRuntimeState.GENERATING,
+                            "Using local OpenAI-compatible server at " + serverSettings.baseUrl
+                        )
+                        val serverOutput = localLlmServerBridge.generate(
+                            baseUrl = serverSettings.baseUrl,
+                            prompt = request.prompt,
+                            maxTokens = request.maxTokens
+                        )
+                        updateStatus(
+                            LlamaRuntimeState.MODEL_LOADED,
+                            "Local server generation completed.",
+                            "Local LLM Server"
+                        )
+                        return@withNativeModelLock serverOutput
+                    } catch (serverException: Exception) {
+                        updateStatus(
+                            LlamaRuntimeState.ERROR,
+                            "Local server unavailable; trying the on-device GGUF runtime. " +
+                                (serverException.message ?: serverException.javaClass.simpleName)
+                        )
+                    }
+                }
 
             try {
 
@@ -459,15 +489,45 @@ class LlamaModelSwapper(
                 nativeResult.output
 
             } catch (exception: Exception) {
-
+                if (serverSettings.enabled) {
+                    try {
+                        updateStatus(
+                            LlamaRuntimeState.GENERATING,
+                            "Native generation failed; retrying through the enabled local HTTP server.",
+                            activeModelName
+                        )
+                        val fallbackOutput = localLlmServerBridge.generate(
+                            baseUrl = serverSettings.baseUrl,
+                            prompt = request.prompt,
+                            maxTokens = request.maxTokens
+                        )
+                        updateStatus(
+                            LlamaRuntimeState.MODEL_LOADED,
+                            "Local HTTP fallback generation completed after native failure.",
+                            "Local LLM Server"
+                        )
+                        return@withNativeModelLock fallbackOutput
+                    } catch (fallbackException: Exception) {
+                        updateStatus(
+                            LlamaRuntimeState.ERROR,
+                            "Native failed: " + (exception.message ?: exception.javaClass.simpleName) +
+                                ". Local HTTP fallback failed: " +
+                                (fallbackException.message ?: fallbackException.javaClass.simpleName),
+                            activeModelName
+                        )
+                        throw IllegalStateException(
+                            "Native generation and local HTTP fallback both failed.",
+                            fallbackException
+                        )
+                    }
+                }
                 updateStatus(
                     LlamaRuntimeState.ERROR,
-                    exception.message
-                        ?: "An AI runtime error occurred.",
+                    exception.message ?: "An AI runtime error occurred.",
                     activeModelName
                 )
-
                 throw exception
+            }
             }
         }
     }
