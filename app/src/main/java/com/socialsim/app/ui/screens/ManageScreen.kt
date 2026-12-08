@@ -535,6 +535,8 @@ fun ManageScreen(
                     runtimeState = runtimeStatus.state,
                     runtimeMessage = runtimeStatus.message,
                     activeModelName = runtimeStatus.activeModelName,
+                    executingThreadName = runtimeStatus.executingThreadName,
+                    elapsedSeconds = runtimeStatus.elapsedSeconds,
                     testGenerationRunning = testGenerationRunning,
                     testGenerationResult = testGenerationResult,
                     manualCycleRunning = manualCycleRunning,
@@ -1053,6 +1055,8 @@ private fun AutonomyLocker(
     runtimeState: LlamaRuntimeState,
     runtimeMessage: String,
     activeModelName: String?,
+    executingThreadName: String,
+    elapsedSeconds: Double,
     testGenerationRunning: Boolean,
     testGenerationResult: String?,
     manualCycleRunning: Boolean,
@@ -1146,12 +1150,12 @@ private fun AutonomyLocker(
                 )
 
                 Text(
-                    text = "Executing thread: " + runtimeStatus.executingThreadName,
+                    text = "Executing thread: " + executingThreadName,
                     style = MaterialTheme.typography.bodySmall
                 )
 
                 Text(
-                    text = "Elapsed: " + String.format(Locale.US, "%.2f", runtimeStatus.elapsedSeconds) + " seconds",
+                    text = "Elapsed: " + String.format(Locale.US, "%.2f", elapsedSeconds) + " seconds",
                     style = MaterialTheme.typography.bodySmall
                 )
 
