@@ -1159,11 +1159,6 @@ class AutonomousAIActionEngine(
             return GeneratedAction(action = "REPOST", postId = unreposted.post.id)
         }
 
-        val topic = character.likes
-            .split(',', ';', '\n')
-            .firstOrNull { it.isNotBlank() }
-            ?.trim()
-            ?.take(48)
         return GeneratedAction(action = "POST", content = buildFallbackPostContent(character))
     }
 
