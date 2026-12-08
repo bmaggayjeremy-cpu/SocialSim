@@ -48,7 +48,7 @@ object LlamaCppBridge {
         val json = try {
             JSONObject(raw)
         } catch (error: Exception) {
-            throw IllegalStateException("Native generation returned invalid diagnostics: \${raw.take(300)}", error)
+            throw IllegalStateException("Native generation returned invalid diagnostics: ${raw.take(300)}", error)
         }
         val success = json.optBoolean("success", false)
         val stage = json.optString("stage", "UNKNOWN")
@@ -56,11 +56,11 @@ object LlamaCppBridge {
         val timedOut = json.optBoolean("timedOut", false)
         if (!success) {
             val prefix = if (timedOut) "Native generation timed out" else "Native generation failed"
-            throw IllegalStateException("\$prefix at \$stage: \$message")
+            throw IllegalStateException("$prefix at $stage: $message")
         }
         val output = json.optString("output", "")
         if (output.isBlank()) {
-            throw IllegalStateException("Native generation completed at \$stage but returned an empty response: \$message")
+            throw IllegalStateException("Native generation completed at $stage but returned an empty response: $message")
         }
         return LlamaNativeGenerationResult(output, stage, message, timedOut)
     }
