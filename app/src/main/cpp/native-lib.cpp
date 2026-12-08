@@ -261,6 +261,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
     auto expired = [&] { return nowNanos() >= deadline; };
     auto fail = [&](const std::string& msg, bool timeout = false) {
         stage = timeout ? Stage::TIMED_OUT : Stage::ERROR;
+        if (timeout) progress.publish("TIMED_OUT " + msg);
         LOG_ERROR("Generation %s: %s", stageName(stage), msg.c_str());
         return resultJson(env, false, timeout, stageName(stage), msg, "");
     };
@@ -305,6 +306,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             progress.publish("TOKEN_GEN " + std::to_string(i + 1) + "/" + std::to_string(limit));
             if (expired()) return fail("Native generation exceeded the 30-second deadline.", true);
             stage = Stage::SAMPLING;
+            progress.publish("SAMPLING");
             const llama_token token = llama_sampler_sample(state->sampler, state->context, -1);
             if (token == LLAMA_TOKEN_NULL) return fail("Sampler returned LLAMA_TOKEN_NULL.");
             if (llama_vocab_is_eog(state->vocab, token)) {
