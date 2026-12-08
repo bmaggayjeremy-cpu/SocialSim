@@ -9,6 +9,7 @@ import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.runtime.LlamaCppBridge
 import com.socialsim.app.data.entity.CharacterEntity
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -58,6 +59,8 @@ sealed interface AIModelReadiness {
 
             val assignment = try {
                 assignmentStore.assignments.first()[role]
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 return NotConnected(
                     role = role,
@@ -87,6 +90,8 @@ sealed interface AIModelReadiness {
                         uri = Uri.parse(assignment.fileUri)
                     )
                 }
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 return NotConnected(
                     role = role,
@@ -118,6 +123,8 @@ sealed interface AIModelReadiness {
                         LlamaCppBridge.initialize()
                     }
                 }
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 Result.failure(exception)
             }
@@ -139,6 +146,8 @@ sealed interface AIModelReadiness {
                     role = role,
                     expectedAssignment = assignment
                 )
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (exception: Exception) {
                 exception.message
                     ?: "The assigned model could not complete its generation test."
