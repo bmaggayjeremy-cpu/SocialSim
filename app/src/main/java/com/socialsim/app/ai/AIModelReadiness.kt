@@ -91,8 +91,14 @@ sealed interface AIModelReadiness {
         suspend fun inspectAssigned(
             context: Context,
             role: ModelRole,
-            assignment: com.socialsim.app.ai.model.ModelAssignment
+            assignments: Map<ModelRole, com.socialsim.app.ai.model.ModelAssignment>
         ): AIModelReadiness {
+            val assignment = assignments[role]
+                ?: return NotConnected(
+                    role = role,
+                    reason = "No model is assigned to ${role.displayName}."
+                )
+
             if (!role.usesGguf || assignment.role != role) {
                 return NotConnected(
                     role = role,
@@ -100,9 +106,12 @@ sealed interface AIModelReadiness {
                 )
             }
 
+            // Pin the complete displayed snapshot, not just one role:
+            // the shared probe swapper can then validate all three roles
+            // without falling back to another DataStore read.
             val pinnedAssignmentStore = ModelAssignmentStore(
                 context = context.applicationContext,
-                snapshotOverride = mapOf(role to assignment)
+                snapshotOverride = assignments
             )
 
             return inspectResolved(
