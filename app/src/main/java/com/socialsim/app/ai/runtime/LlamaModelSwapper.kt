@@ -436,7 +436,7 @@ class LlamaModelSwapper(
                  * Another swapper cannot unload or replace this handle
                  * until native generation has returned.
                  */
-                val response =
+                val nativeResult =
                     LlamaCppBridge.generate(
                         modelHandle = activeModelHandle,
                         prompt = request.prompt,
@@ -445,11 +445,11 @@ class LlamaModelSwapper(
 
                 updateStatus(
                     LlamaRuntimeState.MODEL_LOADED,
-                    "${activeModelName ?: "Model"} is ready.",
+                    "Generation complete at ${nativeResult.stage}: ${nativeResult.message}",
                     activeModelName
                 )
 
-                response
+                nativeResult.output
 
             } catch (exception: Exception) {
 

@@ -1,467 +1,281 @@
 #include <jni.h>
 #include <android/log.h>
-
 #include "llama.h"
-
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #define LOG_TAG "SocialSimLlama"
-
-#define LOG_ERROR(...) \
-    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-#define LOG_INFO(...) \
-    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOG_ERROR(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOG_INFO(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 namespace {
+constexpr int64_t GENERATION_TIMEOUT_MS = 30000;
+constexpr uint32_t MAX_CONTEXT_SIZE = 4096;
+constexpr uint32_t MAX_LOGICAL_BATCH = 2048;
+constexpr uint32_t MAX_PHYSICAL_BATCH = 256;
 
+enum class Stage { TOKENIZING, PROMPT_DECODE, SAMPLING, TOKEN_LOOP, TIMED_OUT, COMPLETE, ERROR };
+const char* stageName(Stage s) {
+    switch (s) {
+        case Stage::TOKENIZING: return "TOKENIZING";
+        case Stage::PROMPT_DECODE: return "PROMPT_DECODE";
+        case Stage::SAMPLING: return "SAMPLING";
+        case Stage::TOKEN_LOOP: return "TOKEN_LOOP";
+        case Stage::TIMED_OUT: return "TIMED_OUT";
+        case Stage::COMPLETE: return "COMPLETE";
+        default: return "ERROR";
+    }
+}
+int64_t nowNanos() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 struct ModelState {
     llama_model* model = nullptr;
     llama_context* context = nullptr;
     llama_sampler* sampler = nullptr;
     const llama_vocab* vocab = nullptr;
-
     std::mutex generationMutex;
-
+    std::atomic<int64_t> deadlineNanos{0};
+    std::atomic<bool> closing{false};
     ~ModelState() {
-        if (sampler != nullptr) {
-            llama_sampler_free(sampler);
-        }
-
-        if (context != nullptr) {
-            llama_free(context);
-        }
-
-        if (model != nullptr) {
-            llama_model_free(model);
-        }
+        if (sampler) llama_sampler_free(sampler);
+        if (context) llama_free(context);
+        if (model) llama_model_free(model);
     }
 };
+std::once_flag backendInit;
+std::mutex registryMutex;
+std::unordered_map<jlong, std::shared_ptr<ModelState>> registry;
+std::atomic<jlong> nextHandle{1};
 
-std::once_flag backendInitialization;
-
-void initializeBackend() {
-    std::call_once(
-        backendInitialization,
-        []() {
-            llama_backend_init();
-        }
-    );
+void initializeBackend() { std::call_once(backendInit, [] { llama_backend_init(); }); }
+bool abortOnDeadline(void* data) {
+    auto* state = static_cast<ModelState*>(data);
+    if (!state) return true;
+    const int64_t deadline = state->deadlineNanos.load(std::memory_order_relaxed);
+    return deadline > 0 && nowNanos() >= deadline;
 }
-
-ModelState* getModelState(jlong handle) {
-    if (handle == 0) {
-        return nullptr;
-    }
-
-    return reinterpret_cast<ModelState*>(
-        static_cast<intptr_t>(handle)
-    );
+std::shared_ptr<ModelState> findModel(jlong handle) {
+    std::lock_guard<std::mutex> lock(registryMutex);
+    auto it = registry.find(handle);
+    return it == registry.end() ? nullptr : it->second;
 }
-
-std::string tokenToText(
-    const llama_vocab* vocab,
-    llama_token token
-) {
+std::string tokenText(const llama_vocab* vocab, llama_token token) {
     std::vector<char> buffer(256);
-
-    int32_t length = llama_token_to_piece(
-        vocab,
-        token,
-        buffer.data(),
-        static_cast<int32_t>(buffer.size()),
-        0,
-        true
-    );
-
-    if (length < 0) {
-        buffer.resize(static_cast<size_t>(-length));
-
-        length = llama_token_to_piece(
-            vocab,
-            token,
-            buffer.data(),
-            static_cast<int32_t>(buffer.size()),
-            0,
-            true
-        );
+    int32_t n = llama_token_to_piece(vocab, token, buffer.data(),
+        static_cast<int32_t>(buffer.size()), 0, true);
+    if (n < 0) {
+        buffer.resize(static_cast<size_t>(-n));
+        n = llama_token_to_piece(vocab, token, buffer.data(),
+            static_cast<int32_t>(buffer.size()), 0, true);
     }
-
-    if (length <= 0) {
-        return {};
+    return n > 0 ? std::string(buffer.data(), static_cast<size_t>(n)) : std::string();
+}
+std::string escapeJson(const std::string& value) {
+    std::string out;
+    for (unsigned char c : value) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    const char hex[] = "0123456789abcdef";
+                    out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15];
+                } else out += static_cast<char>(c);
+        }
     }
-
-    return std::string(
-        buffer.data(),
-        static_cast<size_t>(length)
-    );
+    return out;
+}
+jstring javaString(JNIEnv* env, const std::string& s) { return env->NewStringUTF(s.c_str()); }
+jstring resultJson(JNIEnv* env, bool ok, bool timeout, const char* stage,
+                   const std::string& message, const std::string& output) {
+    return javaString(env, std::string("{\"success\":") + (ok ? "true" : "false") +
+        ",\"timedOut\":" + (timeout ? "true" : "false") +
+        ",\"stage\":\"" + escapeJson(stage ? stage : "ERROR") +
+        "\",\"message\":\"" + escapeJson(message) +
+        "\",\"output\":\"" + escapeJson(output) + "\"}");
+}
 }
 
-jstring makeJavaString(
-    JNIEnv* env,
-    const std::string& value
-) {
-    return env->NewStringUTF(value.c_str());
-}
-
-} // namespace
-
-
-extern "C"
-JNIEXPORT jlong JNICALL
+extern "C" JNIEXPORT jlong JNICALL
 Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
-    JNIEnv* env,
-    jobject,
-    jstring modelPath,
-    jint contextSize,
-    jint threadCount
-) {
-    if (
-        modelPath == nullptr ||
-        contextSize <= 0 ||
-        threadCount <= 0
-    ) {
-        LOG_ERROR("Invalid model loading arguments.");
+    JNIEnv* env, jobject, jstring modelPath, jint contextSize, jint threadCount) {
+    if (!modelPath || contextSize < 128 || contextSize > static_cast<jint>(MAX_CONTEXT_SIZE) || threadCount <= 0) {
+        LOG_ERROR("Invalid load args: context=%d threads=%d", contextSize, threadCount);
         return 0;
     }
-
-    const char* pathChars =
-        env->GetStringUTFChars(modelPath, nullptr);
-
-    if (pathChars == nullptr) {
-        LOG_ERROR("Could not read model path.");
-        return 0;
-    }
-
-    const std::string path(pathChars);
-
-    env->ReleaseStringUTFChars(modelPath, pathChars);
-
-    if (path.empty()) {
-        LOG_ERROR("Model path is empty.");
-        return 0;
-    }
-
+    const char* chars = env->GetStringUTFChars(modelPath, nullptr);
+    if (!chars) return 0;
+    const std::string path(chars);
+    env->ReleaseStringUTFChars(modelPath, chars);
+    if (path.empty()) return 0;
     try {
         initializeBackend();
+        auto state = std::make_shared<ModelState>();
+        llama_model_params mp = llama_model_default_params();
+        mp.n_gpu_layers = 0;
+        state->model = llama_model_load_from_file(path.c_str(), mp);
+        if (!state->model) { LOG_ERROR("Could not load GGUF model."); return 0; }
+        state->vocab = llama_model_get_vocab(state->model);
+        if (!state->vocab) { LOG_ERROR("Model vocabulary is unavailable."); return 0; }
 
-        auto state = std::make_unique<ModelState>();
-
-        llama_model_params modelParams =
-            llama_model_default_params();
-
-        modelParams.n_gpu_layers = 0;
-
-        state->model = llama_model_load_from_file(
-            path.c_str(),
-            modelParams
-        );
-
-        if (state->model == nullptr) {
-            LOG_ERROR("Could not load GGUF model.");
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = static_cast<uint32_t>(contextSize);
+        cp.n_batch = std::min(cp.n_ctx, MAX_LOGICAL_BATCH);
+        cp.n_ubatch = std::min(cp.n_batch, MAX_PHYSICAL_BATCH);
+        cp.n_threads = std::max(1, static_cast<int32_t>(threadCount));
+        cp.n_threads_batch = cp.n_threads;
+        cp.abort_callback = abortOnDeadline;
+        cp.abort_callback_data = state.get();
+        if (!cp.n_ctx || !cp.n_batch || !cp.n_ubatch ||
+            cp.n_ubatch > cp.n_batch || cp.n_batch > cp.n_ctx ||
+            cp.n_threads <= 0 || cp.n_threads_batch <= 0) {
+            LOG_ERROR("Invalid llama context/batch/thread configuration.");
             return 0;
         }
-
-        state->vocab =
-            llama_model_get_vocab(state->model);
-
-        if (state->vocab == nullptr) {
-            LOG_ERROR("Could not read model vocabulary.");
+        state->context = llama_init_from_model(state->model, cp);
+        if (!state->context) { LOG_ERROR("Could not create llama context."); return 0; }
+        if (!llama_n_ctx(state->context) || !llama_n_batch(state->context) ||
+            !llama_n_ubatch(state->context)) {
+            LOG_ERROR("llama.cpp returned invalid effective context/batch sizes.");
             return 0;
         }
+        state->sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+        if (!state->sampler) { LOG_ERROR("Could not create sampler chain."); return 0; }
+        llama_sampler* greedy = llama_sampler_init_greedy();
+        if (!greedy) { LOG_ERROR("Could not initialize greedy sampler."); return 0; }
+        llama_sampler_chain_add(state->sampler, greedy);
 
-        llama_context_params contextParams =
-            llama_context_default_params();
-
-        contextParams.n_ctx =
-            static_cast<uint32_t>(contextSize);
-
-        contextParams.n_threads =
-            static_cast<int32_t>(threadCount);
-
-        contextParams.n_threads_batch =
-            static_cast<int32_t>(threadCount);
-
-        state->context = llama_init_from_model(
-            state->model,
-            contextParams
-        );
-
-        if (state->context == nullptr) {
-            LOG_ERROR("Could not create llama context.");
-            return 0;
-        }
-
-        state->sampler = llama_sampler_chain_init(
-            llama_sampler_chain_default_params()
-        );
-
-        if (state->sampler == nullptr) {
-            LOG_ERROR("Could not create sampler.");
-            return 0;
-        }
-
-        llama_sampler_chain_add(
-            state->sampler,
-            llama_sampler_init_greedy()
-        );
-
-        ModelState* handle = state.release();
-
-        LOG_INFO("Model loaded successfully.");
-
-        return static_cast<jlong>(
-            reinterpret_cast<intptr_t>(handle)
-        );
-
-    } catch (const std::exception& error) {
-        LOG_ERROR(
-            "Model loading exception: %s",
-            error.what()
-        );
-        return 0;
-
-    } catch (...) {
-        LOG_ERROR("Unknown model loading failure.");
-        return 0;
-    }
+        const jlong handle = nextHandle.fetch_add(1);
+        { std::lock_guard<std::mutex> lock(registryMutex); registry.emplace(handle, state); }
+        LOG_INFO("Loaded model: ctx=%u batch=%u ubatch=%u threads=%d",
+            llama_n_ctx(state->context), llama_n_batch(state->context),
+            llama_n_ubatch(state->context), cp.n_threads);
+        return handle;
+    } catch (const std::exception& e) {
+        LOG_ERROR("Model loading exception: %s", e.what()); return 0;
+    } catch (...) { LOG_ERROR("Unknown model loading failure."); return 0; }
 }
 
-
-extern "C"
-JNIEXPORT jstring JNICALL
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
-    JNIEnv* env,
-    jobject,
-    jlong modelHandle,
-    jstring prompt,
-    jint maxTokens
-) {
-    ModelState* state = getModelState(modelHandle);
+    JNIEnv* env, jobject, jlong handle, jstring prompt, jint maxTokens) {
+    auto state = findModel(handle);
+    if (!state || !prompt || maxTokens <= 0)
+        return resultJson(env, false, false, "VALIDATION", "Invalid model handle, prompt, or token limit.", "");
+    const char* chars = env->GetStringUTFChars(prompt, nullptr);
+    if (!chars) return resultJson(env, false, false, "TOKENIZING", "Could not read prompt from Java.", "");
+    const std::string text(chars);
+    env->ReleaseStringUTFChars(prompt, chars);
+    if (text.empty()) return resultJson(env, false, false, "TOKENIZING", "Prompt is empty.", "");
 
-    if (
-        state == nullptr ||
-        prompt == nullptr ||
-        maxTokens <= 0
-    ) {
-        LOG_ERROR("Invalid generation arguments.");
-        return makeJavaString(env, "");
-    }
+    std::lock_guard<std::mutex> lock(state->generationMutex);
+    if (state->closing.load())
+        return resultJson(env, false, false, "VALIDATION", "Model is unloading.", "");
+    const int64_t deadline = nowNanos() + GENERATION_TIMEOUT_MS * 1000000LL;
+    state->deadlineNanos.store(deadline, std::memory_order_relaxed);
+    struct ResetDeadline {
+        ModelState* state;
+        ~ResetDeadline() { state->deadlineNanos.store(0, std::memory_order_relaxed); }
+    } reset{state.get()};
 
-    const char* promptChars =
-        env->GetStringUTFChars(prompt, nullptr);
-
-    if (promptChars == nullptr) {
-        return makeJavaString(env, "");
-    }
-
-    const std::string promptText(promptChars);
-
-    env->ReleaseStringUTFChars(prompt, promptChars);
-
-    if (promptText.empty()) {
-        return makeJavaString(env, "");
-    }
-
-    std::lock_guard<std::mutex> lock(
-        state->generationMutex
-    );
-
+    Stage stage = Stage::TOKENIZING;
+    auto expired = [&] { return nowNanos() >= deadline; };
+    auto fail = [&](const std::string& msg, bool timeout = false) {
+        stage = timeout ? Stage::TIMED_OUT : Stage::ERROR;
+        LOG_ERROR("Generation %s: %s", stageName(stage), msg.c_str());
+        return resultJson(env, false, timeout, stageName(stage), msg, "");
+    };
     try {
-        if (
-            promptText.size() >
-            static_cast<size_t>(
-                std::numeric_limits<int32_t>::max()
-            )
-        ) {
-            LOG_ERROR("Prompt is too large.");
-            return makeJavaString(env, "");
-        }
+        if (text.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
+        if (expired()) return fail("Deadline reached before tokenization.", true);
+        const int32_t length = static_cast<int32_t>(text.size());
+        const int32_t needed = -llama_tokenize(state->vocab, text.c_str(), length, nullptr, 0, true, true);
+        if (needed <= 0) return fail("Prompt tokenization returned no tokens.");
+        std::vector<llama_token> tokens(static_cast<size_t>(needed));
+        const int32_t count = llama_tokenize(state->vocab, text.c_str(), length,
+            tokens.data(), needed, true, true);
+        if (count <= 0) return fail("Prompt tokenization failed.");
+        tokens.resize(static_cast<size_t>(count));
+        if (expired()) return fail("Deadline reached during tokenization.", true);
 
-        const int32_t promptLength =
-            static_cast<int32_t>(promptText.size());
+        const uint32_t ctx = llama_n_ctx(state->context);
+        const uint32_t batch = llama_n_batch(state->context);
+        if (!ctx || !batch) return fail("llama.cpp reported zero context or batch capacity.");
+        if (tokens.size() >= ctx) return fail("Prompt exceeds available context capacity.");
+        if (tokens.size() > batch) return fail("Prompt token count exceeds configured n_batch.");
 
-        const int32_t requiredTokens = -llama_tokenize(
-            state->vocab,
-            promptText.c_str(),
-            promptLength,
-            nullptr,
-            0,
-            true,
-            true
-        );
-
-        if (requiredTokens <= 0) {
-            LOG_ERROR("Could not tokenize prompt.");
-            return makeJavaString(env, "");
-        }
-
-        std::vector<llama_token> promptTokens(
-            static_cast<size_t>(requiredTokens)
-        );
-
-        const int32_t actualTokens = llama_tokenize(
-            state->vocab,
-            promptText.c_str(),
-            promptLength,
-            promptTokens.data(),
-            requiredTokens,
-            true,
-            true
-        );
-
-        if (actualTokens <= 0) {
-            LOG_ERROR("Prompt tokenization failed.");
-            return makeJavaString(env, "");
-        }
-
-        promptTokens.resize(
-            static_cast<size_t>(actualTokens)
-        );
-
-        const uint32_t contextCapacity =
-            llama_n_ctx(state->context);
-
-        if (
-            promptTokens.size() >=
-            static_cast<size_t>(contextCapacity)
-        ) {
-            LOG_ERROR("Prompt exceeds available context.");
-            return makeJavaString(env, "");
-        }
-
-        // Start a fresh conversation for this generation.
-        llama_memory_clear(
-            llama_get_memory(state->context),
-            true
-        );
-
+        llama_memory_clear(llama_get_memory(state->context), true);
         llama_sampler_reset(state->sampler);
-
-        // Standard public llama.h batch API.
-        // The batch tracks token positions automatically.
-        llama_batch promptBatch = llama_batch_get_one(
-            promptTokens.data(),
-            actualTokens
-        );
-
-        if (
-            llama_decode(
-                state->context,
-                promptBatch
-            ) != 0
-        ) {
-            LOG_ERROR("Prompt evaluation failed.");
-            return makeJavaString(env, "");
+        stage = Stage::PROMPT_DECODE;
+        llama_batch promptBatch = llama_batch_get_one(tokens.data(), count);
+        const int32_t promptStatus = llama_decode(state->context, promptBatch);
+        if (promptStatus != 0) {
+            if (expired()) return fail("Prompt decode exceeded the 30-second native deadline.", true);
+            return fail("llama_decode(prompt) returned status " + std::to_string(promptStatus) + ".");
         }
 
-        const uint32_t remainingContext =
-            contextCapacity -
-            static_cast<uint32_t>(actualTokens);
-
-        const int32_t safeTokenLimit =
-            static_cast<int32_t>(
-                std::min(
-                    static_cast<uint32_t>(maxTokens),
-                    remainingContext
-                )
-            );
-
+        const uint32_t remaining = ctx - static_cast<uint32_t>(count);
+        const int32_t limit = static_cast<int32_t>(std::min(static_cast<uint32_t>(maxTokens), remaining));
+        if (limit <= 0) return fail("No context capacity remains for generated tokens.");
         std::string output;
-
-        for (
-            int32_t generated = 0;
-            generated < safeTokenLimit;
-            ++generated
-        ) {
-            const llama_token token =
-                llama_sampler_sample(
-                    state->sampler,
-                    state->context,
-                    -1
-                );
-
-            if (
-                llama_vocab_is_eog(
-                    state->vocab,
-                    token
-                )
-            ) {
-                break;
+        for (int32_t i = 0; i < limit; ++i) {
+            if (expired()) return fail("Native generation exceeded the 30-second deadline.", true);
+            stage = Stage::SAMPLING;
+            const llama_token token = llama_sampler_sample(state->sampler, state->context, -1);
+            if (token == LLAMA_TOKEN_NULL) return fail("Sampler returned LLAMA_TOKEN_NULL.");
+            if (llama_vocab_is_eog(state->vocab, token)) {
+                stage = Stage::COMPLETE;
+                return resultJson(env, true, false, stageName(stage), "End-of-generation token received.", output);
             }
-
-            output += tokenToText(
-                state->vocab,
-                token
-            );
-
-            if (generated + 1 >= safeTokenLimit) {
-                break;
-            }
-
-            // Evaluate the generated token to obtain
-            // logits for the next generation step.
-            llama_batch nextBatch = llama_batch_get_one(
-                const_cast<llama_token*>(&token),
-                1
-            );
-
-            if (
-                llama_decode(
-                    state->context,
-                    nextBatch
-                ) != 0
-            ) {
-                LOG_ERROR("Token evaluation failed.");
-                break;
+            output += tokenText(state->vocab, token);
+            if (i + 1 >= limit) break;
+            if (expired()) return fail("Native generation exceeded the 30-second deadline.", true);
+            stage = Stage::TOKEN_LOOP;
+            llama_batch next = llama_batch_get_one(const_cast<llama_token*>(&token), 1);
+            const int32_t status = llama_decode(state->context, next);
+            if (status != 0) {
+                if (expired()) return fail("Token decode exceeded the 30-second native deadline.", true);
+                return fail("llama_decode(token) returned status " + std::to_string(status) + ".");
             }
         }
-
-        return makeJavaString(env, output);
-
-    } catch (const std::exception& error) {
-        LOG_ERROR(
-            "Generation exception: %s",
-            error.what()
-        );
-        return makeJavaString(env, "");
-
-    } catch (...) {
-        LOG_ERROR("Unknown generation failure.");
-        return makeJavaString(env, "");
-    }
+        stage = Stage::COMPLETE;
+        return resultJson(env, true, false, stageName(stage), "Generation completed at token limit.", output);
+    } catch (const std::exception& e) {
+        return fail(std::string("Native exception: ") + e.what(), expired());
+    } catch (...) { return fail("Unknown native generation failure.", expired()); }
 }
 
-
-extern "C"
-JNIEXPORT void JNICALL
+extern "C" JNIEXPORT void JNICALL
 Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeUnloadModel(
-    JNIEnv*,
-    jobject,
-    jlong modelHandle
-) {
-    ModelState* state = getModelState(modelHandle);
-
-    if (state == nullptr) {
-        return;
-    }
-
-    LOG_INFO("Unloading model.");
-
+    JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<ModelState> state;
     {
-        std::lock_guard<std::mutex> lock(
-            state->generationMutex
-        );
-
-        delete state;
+        std::lock_guard<std::mutex> lock(registryMutex);
+        auto it = registry.find(handle);
+        if (it == registry.end()) return;
+        state = it->second;
     }
-
-    LOG_INFO("Model unloaded.");
+    {
+        std::lock_guard<std::mutex> generationLock(state->generationMutex);
+        state->closing.store(true);
+        std::lock_guard<std::mutex> registryLock(registryMutex);
+        registry.erase(handle);
+    }
+    // In-flight JNI calls retain shared ownership; destruction happens after they release it.
+    LOG_INFO("Model handle %lld unloaded safely.", static_cast<long long>(handle));
 }
