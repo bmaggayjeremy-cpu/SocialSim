@@ -270,10 +270,10 @@ object LiveAutonomyRuntime {
 
                 settingsStore.settings.collect { settings ->
                     if (settings.isEnabled && previousEnabled != true) {
-                        updateStatus("Global Autonomy enabled — starting an immediate character-by-character cycle.")
+                        LiveAutonomyRuntime.updateStatus("Global Autonomy enabled — starting an immediate character-by-character cycle.")
                         refreshRequests.trySend(Unit)
                     } else if (!settings.isEnabled) {
-                        updateStatus("Global Autonomy is turned off.")
+                        LiveAutonomyRuntime.updateStatus("Global Autonomy is turned off.")
                     }
 
                     previousEnabled = settings.isEnabled
@@ -480,7 +480,7 @@ object LiveAutonomyRuntime {
                     throw exception
                 } catch (exception: Exception) {
                     val message = "DM request failed: ${exception.message ?: exception.javaClass.simpleName}"
-                    updateStatus(message)
+                    LiveAutonomyRuntime.updateStatus(message)
                     try {
                         typingStore.setStatus(conversationId, aiAccountId, message)
                         typingStore.setTyping(conversationId, aiAccountId, false)
@@ -775,13 +775,13 @@ object LiveAutonomyRuntime {
                     }
 
                     if (eligible.isEmpty()) {
-                        updateStatus("No eligible AI characters are currently Active with autonomy and a ready assigned model.")
+                        LiveAutonomyRuntime.updateStatus("No eligible AI characters are currently Active with autonomy and a ready assigned model.")
                         pendingImmediateCycle.set(false)
                         pendingMediaPostReaction.set(false)
                         return@withLock
                     }
 
-                    updateStatus("Checking ${eligible.size} eligible AI character(s)...")
+                    LiveAutonomyRuntime.updateStatus("Checking ${eligible.size} eligible AI character(s)...")
 
                     /*
                      * Process pending human DMs before ordinary actions.
@@ -912,7 +912,7 @@ object LiveAutonomyRuntime {
                             character = latestCharacter
                         )
                         if (latestReadiness !is AIModelReadiness.Ready) {
-                            updateStatus("${character.displayName}: assigned social model is not ready.")
+                            LiveAutonomyRuntime.updateStatus("${character.displayName}: assigned social model is not ready.")
                             continue
                         }
 
@@ -921,13 +921,13 @@ object LiveAutonomyRuntime {
                         } catch (exception: CancellationException) {
                             throw exception
                         } catch (exception: Exception) {
-                            updateStatus("${character.displayName}: action failed — ${exception.message ?: exception.javaClass.simpleName}")
+                            LiveAutonomyRuntime.updateStatus("${character.displayName}: action failed — ${exception.message ?: exception.javaClass.simpleName}")
                             continue
                         }
 
                         if (actionResult.performed) {
                             actedCharacters[character.id] = character
-                            updateStatus("${character.displayName}: ${actionResult.actionType} completed — ${actionResult.detail}")
+                            LiveAutonomyRuntime.updateStatus("${character.displayName}: ${actionResult.actionType} completed — ${actionResult.detail}")
                             if (actionResult.actionType in setOf("POST", "COMMENT", "REPOST")) {
                                 try {
                                     SocialNotificationManager.notifyCharacterActivity(
@@ -941,7 +941,7 @@ object LiveAutonomyRuntime {
                                 }
                             }
                         } else {
-                            updateStatus("${character.displayName}: ${actionResult.detail}")
+                            LiveAutonomyRuntime.updateStatus("${character.displayName}: ${actionResult.detail}")
                         }
                     }
 
@@ -958,7 +958,7 @@ object LiveAutonomyRuntime {
                         } catch (exception: CancellationException) {
                             throw exception
                         } catch (exception: Exception) {
-                            updateStatus("${character.displayName}: DM check failed — ${exception.message ?: exception.javaClass.simpleName}")
+                            LiveAutonomyRuntime.updateStatus("${character.displayName}: DM check failed — ${exception.message ?: exception.javaClass.simpleName}")
                         }
                         try {
                             presenceStore.setAwayUntil(
@@ -975,7 +975,7 @@ object LiveAutonomyRuntime {
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Exception) {
-                    updateStatus("Autonomy cycle failed: ${exception.message ?: exception.javaClass.simpleName}")
+                    LiveAutonomyRuntime.updateStatus("Autonomy cycle failed: ${exception.message ?: exception.javaClass.simpleName}")
                 }
             }
         }
