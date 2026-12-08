@@ -227,7 +227,7 @@ fun ManageScreen(
             updatedReadiness[role] = AIModelReadiness.inspectAssigned(
                 context = context.applicationContext,
                 role = role,
-                assignment = assignment
+                assignments = currentAssignments
             )
         }
 
