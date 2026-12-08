@@ -485,7 +485,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         // LFM3's native ChatML template opens the assistant turn with <think>.
         // Qwen3 social replies instead receive the documented /no_think switch above.
         if (state->isLfm3) {
-            formattedPrompt += "<think>\\n";
+            formattedPrompt += "<think>\n";
         }
         progress.publish(std::string("CHAT_FORMAT_APPLIED family=") +
             (state->chatTemplate.find("<|im_start|>") != std::string::npos
