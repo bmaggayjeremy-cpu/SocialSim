@@ -1118,7 +1118,11 @@ class AutonomousAIActionEngine(
         val jsonText =
             generatedText.substring(start, end + 1)
 
-        val json = JSONObject(jsonText)
+        val json = try {
+            JSONObject(jsonText)
+        } catch (_: Exception) {
+            return GeneratedAction(action = "NONE")
+        }
 
         val action =
             json.optString("action", "NONE")

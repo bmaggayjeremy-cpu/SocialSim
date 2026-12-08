@@ -882,6 +882,8 @@ object LiveAutonomyRuntime {
                      * cycle. Rotating the first character prevents the same
                      * account from always being first when a cycle is interrupted.
                      */
+                    val actedCharacters = linkedMapOf<String, CharacterEntity>()
+
                     val orderedEligible = if (eligible.size <= 1) {
                         eligible
                     } else {

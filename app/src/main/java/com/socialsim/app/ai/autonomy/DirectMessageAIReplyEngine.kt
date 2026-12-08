@@ -27,6 +27,7 @@ class DirectMessageAIReplyEngine(
 
     companion object {
         private const val MAX_RECENT_MESSAGES = 4
+        private const val MAX_PROMPT_CHARACTERS = 7000
         private const val MAX_GENERATION_TOKENS = 80
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val GENERATION_TIMEOUT_MILLIS = 30_000L
@@ -343,7 +344,7 @@ class DirectMessageAIReplyEngine(
             recentPromptMessages.add(
                 CharacterPromptMessage(
                     speaker = speaker,
-                    content = message.content.take(1200)
+                    content = message.content.take(350)
                 )
             )
         }
@@ -446,7 +447,7 @@ class DirectMessageAIReplyEngine(
             promptBuilder.buildPrompt(
                 characterId = latestCharacter.id,
                 modelRole = role,
-                currentUserMessage = candidate.message.content,
+                currentUserMessage = candidate.message.content.take(700),
                 recentMessages = recentPromptMessages,
                 interactionContext = interactionContext,
                 maximumRecentMessages = MAX_RECENT_MESSAGES,
@@ -456,6 +457,13 @@ class DirectMessageAIReplyEngine(
         } catch (exception: Exception) {
             typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Could not prepare reply: ${exception.message ?: exception.javaClass.simpleName}")
             return false
+        }
+
+        val boundedPrompt = if (prompt.length > MAX_PROMPT_CHARACTERS) {
+            prompt.take(5_200) + "\n[Older prompt context shortened for mobile performance.]\n" +
+                prompt.takeLast(1_800)
+        } else {
+            prompt
         }
 
         /*
@@ -503,7 +511,7 @@ class DirectMessageAIReplyEngine(
             val result = withTimeoutOrNull(GENERATION_TIMEOUT_MILLIS) {
                 modelSwapper.generate(
                     role = role,
-                    prompt = prompt,
+                    prompt = boundedPrompt,
                     maxTokens = MAX_GENERATION_TOKENS,
                     contextSize = MODEL_CONTEXT_SIZE,
                     priority = LlamaGenerationPriority.DIRECT_MESSAGE
