@@ -554,38 +554,41 @@ fun ManageScreen(
                         testGenerationRunning = true
                         testGenerationResult = "Testing the active local model..."
                         scope.launch {
-                            val startedAt = SystemClock.elapsedRealtime()
-                            try {
-                                val role = modelSwapper.activeModelRoleOrDefault()
-                                val output = modelSwapper.generate(
-                                    role = role,
-                                    prompt = "Reply with one short greeting.",
-                                    maxTokens = 16,
-                                    contextSize = 2048,
-                                    priority = LlamaGenerationPriority.DIRECT_MESSAGE
-                                ).getOrThrow()
-                                val elapsedMillis =
-                                    SystemClock.elapsedRealtime() - startedAt
-                                testGenerationResult = buildString {
-                                    appendLine("Output: ").append(output.take(240))
-                                    append("Elapsed: ")
-                                    append(String.format(Locale.US, "%.2f", elapsedMillis / 1000.0))
-                                    append(" seconds")
+                            val resultText = withContext(Dispatchers.IO) {
+                                val startedAt = SystemClock.elapsedRealtime()
+                                try {
+                                    val role = modelSwapper.activeModelRoleOrDefault()
+                                    val output = modelSwapper.generate(
+                                        role = role,
+                                        prompt = "Reply with one short greeting.",
+                                        maxTokens = 16,
+                                        contextSize = 2048,
+                                        threadCount = 1,
+                                        priority = LlamaGenerationPriority.DIRECT_MESSAGE
+                                    ).getOrThrow()
+                                    val elapsedMillis =
+                                        SystemClock.elapsedRealtime() - startedAt
+                                    buildString {
+                                        appendLine("Output: ").append(output.take(240))
+                                        append("Elapsed: ")
+                                        append(String.format(Locale.US, "%.2f", elapsedMillis / 1000.0))
+                                        append(" seconds")
+                                    }
+                                } catch (exception: Exception) {
+                                    val elapsedMillis =
+                                        SystemClock.elapsedRealtime() - startedAt
+                                    buildString {
+                                        append("Test failed: ")
+                                        append(exception.message ?: exception.javaClass.simpleName)
+                                        appendLine()
+                                        append("Elapsed: ")
+                                        append(String.format(Locale.US, "%.2f", elapsedMillis / 1000.0))
+                                        append(" seconds")
+                                    }
                                 }
-                            } catch (exception: Exception) {
-                                val elapsedMillis =
-                                    SystemClock.elapsedRealtime() - startedAt
-                                testGenerationResult = buildString {
-                                    append("Test failed: ")
-                                    append(exception.message ?: exception.javaClass.simpleName)
-                                    appendLine()
-                                    append("Elapsed: ")
-                                    append(String.format(Locale.US, "%.2f", elapsedMillis / 1000.0))
-                                    append(" seconds")
-                                }
-                            } finally {
-                                testGenerationRunning = false
                             }
+                            testGenerationResult = resultText
+                            testGenerationRunning = false
                         }
                     },
                     onRunManualCycle = {
