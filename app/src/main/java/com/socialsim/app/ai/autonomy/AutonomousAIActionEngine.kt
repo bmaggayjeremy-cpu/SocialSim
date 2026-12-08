@@ -228,63 +228,139 @@ class AutonomousAIActionEngine(
                 relationships = relationshipSignals
             )
 
-        // Preserve priority human replies, otherwise give each character a 30% chance
-        // to create a fresh persona-based timeline post during this autonomy cycle.
-        val shouldCreatePost = candidatePosts.none { it.isPriorityHumanReply } &&
-            Random.nextInt(100) < 30
+        val selectedAction = selectCycleAction(
+            account = account,
+            candidatePosts = candidatePosts
+        )
 
-        // Keep social-action prefill mobile-safe: at most 300 characters.
-        val selectedPost = candidatePosts.firstOrNull()
-        val finalPrompt = buildString {
-            append("You are ").append(character.displayName.take(20)).append(". ")
-            append(character.personality.take(28)).append(". ")
-            if (selectedPost != null) {
-                append("Post ").append(selectedPost.post.id).append(": ")
-                append(selectedPost.post.content.take(55)).append(". ")
-            } else {
-                append("No candidate post. ")
-            }
-            if (selectedPost != null && selectedPost.isPriorityHumanReply) {
-                append("This is a recent human reply to your own post. Acknowledge it naturally; choose COMMENT to reply or LIKE to acknowledge. ")
-            } else if (shouldCreatePost) {
-                append("For this cycle, create a NEW public timeline post based on your own persona. Choose POST. ")
-            } else {
-                append("Pick POST/LIKE/COMMENT/REPOST/BOOKMARK. ")
-            }
-            append("JSON only; exact postId for existing-post actions; content for POST/COMMENT.")
-        }.take(300)
+        if (selectedAction.action == "POST" || selectedAction.action == "COMMENT") {
+            val selectedPost = candidatePosts.firstOrNull { it.post.id == selectedAction.postId }
+            val generationPrompt = buildString {
+                append("You are ").append(character.displayName.take(28))
+                    .append(", a real person using a social app. ")
+                append("Personality: ").append(character.personality.take(110)).append(". ")
+                if (character.likes.isNotBlank()) {
+                    append("Interests: ").append(character.likes.take(80)).append(". ")
+                }
+                if (selectedAction.action == "POST") {
+                    append("Write one original, natural public timeline post in your own voice. ")
+                    append("Vary phrasing; avoid generic templates, repeated openings, and engagement-bait endings. ")
+                    append("Sound casual and specific to your personality. ")
+                    append("Return JSON: {\\"action\\":\\"POST\\",\\"content\\":\\"your post text\\"}. ")
+                } else {
+                    append("Write a natural, relevant comment on this public post by ")
+                        .append(selectedPost?.authorName?.take(30) ?: "another user")
+                        .append(": ")
+                        .append(selectedPost?.post?.content?.take(240) ?: "")
+                        .append(". Keep it conversational and specific; do not restate the whole post. ")
+                    append("Return JSON: {\\"action\\":\\"COMMENT\\",\\"content\\":\\"your comment\\"}. ")
+                }
+                append("Content must be only the actual post or comment: no labels, quotes, asterisk actions, ")
+                append("stage directions, or narration. Never mention being an AI, bot, actor, or in character.")
+            }.take(900)
 
-        val generated =
-            modelSwapper.generate(
+            val generated = modelSwapper.generate(
                 role = modelRole,
-                prompt = finalPrompt,
+                prompt = generationPrompt,
                 maxTokens = MAX_GENERATION_TOKENS,
                 contextSize = MODEL_CONTEXT_SIZE
             ).getOrThrow()
 
-        val parsedAction = parseAction(generated)
-        val action = when {
-            shouldCreatePost -> {
-                if (parsedAction.action == "POST" && parsedAction.content.isNotBlank()) {
-                    parsedAction
-                } else {
-                    GeneratedAction(
-                        action = "POST",
-                        content = buildFallbackPostContent(character)
-                    )
-                }
+            val parsed = parseAction(generated)
+            val cleanedContent = cleanGeneratedSocialText(
+                parsed.content,
+                if (selectedAction.action == "POST") MAX_POST_LENGTH else MAX_COMMENT_LENGTH
+            )
+            if (cleanedContent.isBlank()) {
+                return AutonomousActionResult(
+                    actionType = selectedAction.action,
+                    performed = false,
+                    detail = "The model did not return usable original text; no canned fallback was used."
+                )
             }
-            parsedAction.action == "NONE" -> fallbackAction(character, account, candidatePosts)
-            else -> parsedAction
+
+            return executeAction(
+                character = character,
+                account = account,
+                action = selectedAction.copy(content = cleanedContent),
+                candidatePosts = candidatePosts,
+                candidateAccounts = candidateAccounts
+            )
         }
 
         return executeAction(
             character = character,
             account = account,
-            action = action,
+            action = selectedAction,
             candidatePosts = candidatePosts,
             candidateAccounts = candidateAccounts
         )
+    }
+
+    private suspend fun selectCycleAction(
+        account: AccountEntity,
+        candidatePosts: List<ScoredPost>
+    ): GeneratedAction {
+        val eligiblePosts = candidatePosts.filter {
+            it.post.authorAccountId != account.id &&
+                !it.post.isDeleted &&
+                it.post.visibility.equals("PUBLIC", ignoreCase = true) &&
+                !it.post.postType.equals("REPOST", ignoreCase = true)
+        }
+        val unliked = eligiblePosts.filter {
+            interactionDao.getLike(it.post.id, account.id) == null
+        }
+        val unreposted = eligiblePosts.filter {
+            interactionDao.getRepost(it.post.id, account.id) == null
+        }
+        val favorites = bookmarkStore
+            ?.observeFavoritePostIds(account.id)
+            ?.first()
+            .orEmpty()
+        val notFavorited = eligiblePosts.filter { it.post.id !in favorites }
+
+        val options = mutableListOf<Triple<String, Int, List<ScoredPost>>>()
+        if (unliked.isNotEmpty()) options += Triple("LIKE", 25, unliked)
+        if (eligiblePosts.isNotEmpty()) options += Triple("COMMENT", 20, eligiblePosts)
+        if (unreposted.isNotEmpty()) options += Triple("REPOST", 15, unreposted)
+        if (bookmarkStore != null && notFavorited.isNotEmpty()) {
+            options += Triple("BOOKMARK", 15, notFavorited)
+        }
+        options += Triple("POST", 25, emptyList())
+
+        var roll = Random.nextInt(options.sumOf { it.second })
+        val selected = options.first { option ->
+            roll -= option.second
+            roll < 0
+        }
+        if (selected.first == "POST") return GeneratedAction(action = "POST")
+
+        val target = selected.third.random()
+        return GeneratedAction(action = selected.first, postId = target.post.id)
+    }
+
+    private fun cleanGeneratedSocialText(
+        generatedText: String,
+        maximumLength: Int
+    ): String {
+        var cleaned = generatedText.trim()
+        cleaned = Regex("(?i)^(?:post|comment|content)\\s*:\\s*")
+            .replaceFirst(cleaned, "")
+            .trim()
+        if (
+            cleaned.length >= 2 &&
+            ((cleaned.startsWith("\\\"") && cleaned.endsWith("\\\"")) ||
+                (cleaned.startsWith("“") && cleaned.endsWith("”")) ||
+                (cleaned.startsWith("'") && cleaned.endsWith("'")))
+        ) {
+            cleaned = cleaned.substring(1, cleaned.length - 1).trim()
+        }
+        cleaned = Regex("\\*[^*\\r\\n]{1,120}\\*")
+            .replace(cleaned, " ")
+            .replace("*", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned.take(maximumLength).trim()
     }
 
     private suspend fun recordAutonomyPostView(postId: String) {
@@ -1104,80 +1180,6 @@ class AutonomousAIActionEngine(
             }
         }
     }
-
-    private fun buildPersonalizedGenerationPrompt(
-        character: CharacterEntity,
-        profileWeights: CharacterProfileWeights,
-        basePrompt: String
-    ): String = buildString {
-        appendLine("You are one fictional social-media character. Stay consistent with this character's personality, interests, dislikes, background and relationships.")
-        appendLine("Write naturally and specifically. Avoid generic filler. Never invent post IDs or account IDs.")
-        appendLine("Choose exactly one useful action. Do not choose NONE. Prefer a relevant feed interaction; create a post if no suitable interaction exists.")
-        appendLine("Allowed actions: POST, LIKE, COMMENT, DM, REPOST, BOOKMARK.")
-        appendLine("Use only IDs from the candidate lists in the character context.")
-        appendLine("POST/COMMENT/DM text must be concise: usually one or two sentences.")
-        appendLine("""POST: {"action":"POST","content":"..."}""")
-        appendLine("""LIKE: {"action":"LIKE","postId":"..."}""")
-        appendLine("""COMMENT: {"action":"COMMENT","postId":"...","content":"..."}""")
-        appendLine("""DM: {"action":"DM","accountId":"...","content":"..."}""")
-        appendLine("""REPOST: {"action":"REPOST","postId":"..."}""")
-        appendLine("""BOOKMARK: {"action":"BOOKMARK","postId":"..."}""")
-        appendLine()
-        appendLine("CHARACTER: ${character.displayName}")
-        appendLine(profileWeights.personaDescription.take(900))
-        appendLine("CHARACTER CONTEXT:")
-        appendLine(basePrompt.takeLast(4300))
-        appendLine()
-        appendLine("Return exactly one JSON object and nothing else.")
-    }
-
-    private suspend fun fallbackAction(
-        character: CharacterEntity,
-        account: AccountEntity,
-        candidatePosts: List<ScoredPost>
-    ): GeneratedAction {
-        val unliked = candidatePosts.firstOrNull {
-            interactionDao.getLike(it.post.id, account.id) == null
-        }
-        if (unliked != null) {
-            return GeneratedAction(action = "LIKE", postId = unliked.post.id)
-        }
-
-        val favorites = bookmarkStore
-            ?.observeFavoritePostIds(account.id)
-            ?.first()
-            .orEmpty()
-        val unbookmarked = candidatePosts.firstOrNull { it.post.id !in favorites }
-        if (unbookmarked != null && bookmarkStore != null) {
-            return GeneratedAction(action = "BOOKMARK", postId = unbookmarked.post.id)
-        }
-
-        val unreposted = candidatePosts.firstOrNull {
-            interactionDao.getRepost(it.post.id, account.id) == null
-        }
-        if (unreposted != null) {
-            return GeneratedAction(action = "REPOST", postId = unreposted.post.id)
-        }
-
-        return GeneratedAction(action = "POST", content = buildFallbackPostContent(character))
-    }
-
-    private fun buildFallbackPostContent(character: CharacterEntity): String {
-        val topic = character.likes
-            .split(',', ';', '\n')
-            .firstOrNull { it.isNotBlank() }
-            ?.trim()
-            ?.take(48)
-        return if (!topic.isNullOrBlank()) {
-            "I've been thinking about $topic lately. Anyone else into it?"
-        } else {
-            "A small thought for today: the little things can make a day better."
-        }
-    }
-
-    // =========================================================
-    // RESPONSE PARSING
-    // =========================================================
 
     private fun parseAction(
         generatedText: String
