@@ -47,6 +47,8 @@ internal object AIModelGenerationProbe {
 
         val currentAssignment = try {
             assignmentStore.assignments.first()[role]
+        } catch (exception: CancellationException) {
+            throw exception
         } catch (exception: Exception) {
             return@withLock exception.message
                 ?: "Could not recheck the assigned model before generation."
@@ -103,6 +105,8 @@ internal object AIModelGenerationProbe {
 
         val latestAssignment = try {
             assignmentStore.assignments.first()[role]
+        } catch (exception: CancellationException) {
+            throw exception
         } catch (exception: Exception) {
             null
         }
