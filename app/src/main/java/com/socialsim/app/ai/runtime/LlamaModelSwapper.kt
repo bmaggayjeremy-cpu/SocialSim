@@ -515,6 +515,8 @@ class LlamaModelSwapper(
                             "Local LLM Server"
                         )
                         return@withNativeModelLock fallbackOutput
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
                     } catch (fallbackException: Exception) {
                         updateStatus(
                             LlamaRuntimeState.ERROR,
