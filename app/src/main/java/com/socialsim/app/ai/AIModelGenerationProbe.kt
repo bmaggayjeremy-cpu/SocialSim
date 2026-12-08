@@ -79,26 +79,31 @@ internal object AIModelGenerationProbe {
             .sortedBy { it.key.name }
             .joinToString(";") { (_, assignment) -> fingerprint(assignment) }
 
-        var swapper = probeSwapper
-        if (swapper == null || probeSnapshotFingerprint != snapshotFingerprint) {
+        val activeSwapper = if (
+            probeSwapper == null ||
+            probeSnapshotFingerprint != snapshotFingerprint
+        ) {
             try {
-                swapper?.shutdown()
+                probeSwapper?.shutdown()
             } catch (exception: CancellationException) {
                 throw exception
             } catch (_: Exception) {
                 // A previous probe manager may already have been closed.
             }
 
-            swapper = LlamaModelSwapper(
+            LlamaModelSwapper(
                 context = context.applicationContext,
                 assignmentStore = assignmentStore
-            )
-            probeSwapper = swapper
-            probeSnapshotFingerprint = snapshotFingerprint
+            ).also { replacement ->
+                probeSwapper = replacement
+                probeSnapshotFingerprint = snapshotFingerprint
+            }
+        } else {
+            probeSwapper!!
         }
 
         val generationResult = try {
-            swapper.generate(
+            activeSwapper.generate(
                 role = role,
                 prompt = "SocialSim local model health check. Reply with one short word only: READY.",
                 maxTokens = PROBE_MAX_TOKENS,
