@@ -193,7 +193,15 @@ int32_t decodeTokenBatch(llama_context* context, const llama_token* tokens,
         batch.seq_id[i][0] = 0;
         batch.logits[i] = (outputFinalLogits && i == tokenCount - 1) ? 1 : 0;
     }
-    return llama_decode(context, batch);
+    const auto decodeStarted = std::chrono::steady_clock::now();
+    LOG_INFO("STAGE=PROMPT_DECODE BEFORE llama_decode tokens=%d first_position=%d",
+        tokenCount, static_cast<int>(firstPosition));
+    const int32_t decodeResult = llama_decode(context, batch);
+    const auto decodeElapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - decodeStarted).count();
+    LOG_INFO("STAGE=PROMPT_DECODE AFTER llama_decode result=%d elapsed_ms=%lld",
+        decodeResult, static_cast<long long>(decodeElapsed));
+    return decodeResult;
 }
 }
 
