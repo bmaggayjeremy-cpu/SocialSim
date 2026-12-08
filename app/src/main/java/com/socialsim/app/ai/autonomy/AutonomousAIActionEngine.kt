@@ -349,7 +349,7 @@ class AutonomousAIActionEngine(
             .trim()
         if (
             cleaned.length >= 2 &&
-            ((cleaned.startsWith("\\\"") && cleaned.endsWith("\\\"")) ||
+            ((cleaned.first() == '"' && cleaned.last() == '"') ||
                 (cleaned.startsWith("“") && cleaned.endsWith("”")) ||
                 (cleaned.startsWith("'") && cleaned.endsWith("'")))
         ) {
