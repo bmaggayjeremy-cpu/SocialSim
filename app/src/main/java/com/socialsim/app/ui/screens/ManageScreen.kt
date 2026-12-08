@@ -119,9 +119,10 @@ fun ManageScreen(
         initial = emptyList()
     )
 
-    val assignments by assignmentStore.assignments.collectAsState(
-        initial = emptyMap()
+    val assignmentSnapshot by assignmentStore.assignments.collectAsState(
+        initial = null
     )
+    val assignments = assignmentSnapshot.orEmpty()
 
     val autonomySettings by autonomySettingsStore.settings.collectAsState(
         initial = AutonomySettings()
@@ -202,17 +203,29 @@ fun ManageScreen(
         validationResults = updatedResults
     }
 
-    LaunchedEffect(assignments, requiredRoles) {
+    LaunchedEffect(assignmentSnapshot, requiredRoles) {
+        val currentAssignments = assignmentSnapshot ?: return@LaunchedEffect
         val updatedReadiness = mutableMapOf<ModelRole, AIModelReadiness>()
+
         for (role in requiredRoles) {
-            updatedReadiness[role] = withContext(NonCancellable) {
-                AIModelReadiness.inspect(
-                    context = context.applicationContext,
-                    assignmentStore = assignmentStore,
-                    role = role
+            if (currentAssignments[role] == null) {
+                updatedReadiness[role] = AIModelReadiness.NotConnected(
+                    role = role,
+                    reason = "No model is assigned to ${role.displayName}."
                 )
+                continue
             }
+
+            updatedReadiness[role] = AIModelReadiness.inspect(
+                context = context.applicationContext,
+                assignmentStore = assignmentStore,
+                role = role
+            )
         }
+
+        // Publish only the results from the latest DataStore snapshot.
+        // LaunchedEffect cancellation prevents an older, slower probe from
+        // overwriting readiness for a newer assignment.
         readinessResults = updatedReadiness
     }
 
