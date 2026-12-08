@@ -27,7 +27,7 @@ class DirectMessageAIReplyEngine(
 
     companion object {
         private const val MAX_RECENT_MESSAGES = 4
-        private const val MAX_PROMPT_CHARACTERS = 7000
+        private const val MAX_PROMPT_CHARACTERS = 5200
         private const val MAX_GENERATION_TOKENS = 80
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val GENERATION_TIMEOUT_MILLIS = 30_000L
@@ -460,8 +460,8 @@ class DirectMessageAIReplyEngine(
         }
 
         val boundedPrompt = if (prompt.length > MAX_PROMPT_CHARACTERS) {
-            prompt.take(5_200) + "\n[Older prompt context shortened for mobile performance.]\n" +
-                prompt.takeLast(1_800)
+            prompt.take(3_800) + "\n[Older prompt context shortened for mobile performance.]\n" +
+                prompt.takeLast(1_400)
         } else {
             prompt
         }
