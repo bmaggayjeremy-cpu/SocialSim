@@ -19,10 +19,12 @@ data class ModelAssignment(
 )
 
 class ModelAssignmentStore(
-    private val context: Context
+    private val context: Context,
+    private val snapshotOverride: Map<ModelRole, ModelAssignment>? = null
 ) {
     val assignments: Flow<Map<ModelRole, ModelAssignment>> =
-        context.modelAssignmentDataStore.data.map { preferences ->
+        snapshotOverride?.let { kotlinx.coroutines.flow.flowOf(it) }
+            ?: context.modelAssignmentDataStore.data.map { preferences ->
 
             ModelRole.entries
                 .filter { it.usesGguf }
