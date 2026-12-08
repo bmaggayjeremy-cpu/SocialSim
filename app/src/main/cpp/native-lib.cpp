@@ -63,6 +63,7 @@ struct ModelState {
     const llama_vocab* vocab = nullptr;
     std::string chatTemplate;
     bool isQwen3 = false;
+    bool isLfm3 = false;
     std::mutex generationMutex;
     std::atomic<int64_t> deadlineNanos{0};
     std::atomic<bool> abortCallbackFired{false};
@@ -331,6 +332,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         std::transform(modelIdentity.begin(), modelIdentity.end(), modelIdentity.begin(),
             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         state->isQwen3 = modelIdentity.find("qwen3") != std::string::npos;
+        state->isLfm3 = modelIdentity.find("lfm3") != std::string::npos;
         const bool chatMlTemplate =
             state->chatTemplate.find("<|im_start|>") != std::string::npos;
         progress.publish(std::string("CHAT_TEMPLATE source=GGUF family=") +
@@ -478,12 +480,18 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             formattedLength > static_cast<int32_t>(formattedBuffer.size())) {
             return fail("llama.cpp returned an invalid formatted chat prompt.");
         }
-        const std::string formattedPrompt(
+        std::string formattedPrompt(
             formattedBuffer.data(), static_cast<size_t>(formattedLength));
+        // LFM3's native ChatML template opens the assistant turn with <think>.
+        // Qwen3 social replies instead receive the documented /no_think switch above.
+        if (state->isLfm3) {
+            formattedPrompt += "<think>\\n";
+        }
         progress.publish(std::string("CHAT_FORMAT_APPLIED family=") +
             (state->chatTemplate.find("<|im_start|>") != std::string::npos
                 ? "ChatML" : "model-native") +
-            " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no"));
+            " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no") +
+            " lfm3_thinking_prefix=" + (state->isLfm3 ? "yes" : "no"));
 
         progress.publish("TOKENIZING");
         if (formattedPrompt.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
