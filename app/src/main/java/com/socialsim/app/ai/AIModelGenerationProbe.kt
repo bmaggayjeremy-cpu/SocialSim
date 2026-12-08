@@ -28,6 +28,7 @@ internal object AIModelGenerationProbe {
     private val probeMutex = Mutex()
 
     private var probeSwapper: LlamaModelSwapper? = null
+    private var probeSnapshotFingerprint: String? = null
     private val successfulAssignments = mutableMapOf<ModelRole, String>()
     private val failedAssignments =
         mutableMapOf<ModelRole, Pair<String, Pair<Long, String>>>()
@@ -45,8 +46,8 @@ internal object AIModelGenerationProbe {
     ): String? = probeMutex.withLock {
         val fingerprint = fingerprint(expectedAssignment)
 
-        val currentAssignment = try {
-            assignmentStore.assignments.first()[role]
+        val currentAssignments = try {
+            assignmentStore.assignments.first()
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
@@ -54,6 +55,7 @@ internal object AIModelGenerationProbe {
                 ?: "Could not recheck the assigned model before generation."
         }
 
+        val currentAssignment = currentAssignments[role]
         if (currentAssignment != expectedAssignment) {
             successfulAssignments.remove(role)
             failedAssignments.remove(role)
@@ -73,10 +75,27 @@ internal object AIModelGenerationProbe {
             return@withLock cachedFailure.second.second
         }
 
-        val swapper = probeSwapper ?: LlamaModelSwapper(
-            context = context.applicationContext,
-            assignmentStore = assignmentStore
-        ).also { probeSwapper = it }
+        val snapshotFingerprint = currentAssignments.entries
+            .sortedBy { it.key.name }
+            .joinToString(";") { (_, assignment) -> fingerprint(assignment) }
+
+        var swapper = probeSwapper
+        if (swapper == null || probeSnapshotFingerprint != snapshotFingerprint) {
+            try {
+                swapper?.shutdown()
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                // A previous probe manager may already have been closed.
+            }
+
+            swapper = LlamaModelSwapper(
+                context = context.applicationContext,
+                assignmentStore = assignmentStore
+            )
+            probeSwapper = swapper
+            probeSnapshotFingerprint = snapshotFingerprint
+        }
 
         val generationResult = try {
             swapper.generate(
