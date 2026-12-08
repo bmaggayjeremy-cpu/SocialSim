@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -76,6 +77,8 @@ class LocalLlmServerBridge {
             if (modelId.isNotBlank()) discoveredModelId = modelId
             mutableStatus.value = LocalLlmServerStatus(true, "Connected / Ready — GET /v1/models succeeded" + if (modelId.isNotBlank()) " (model: " + modelId + ")." else ".")
             true
+        } catch (cancellation: CancellationException) {
+            throw cancellation
         } catch (exception: Exception) {
             mutableStatus.value = LocalLlmServerStatus(false, "Local LLM server unavailable: " + (exception.message ?: exception.javaClass.simpleName))
             false
