@@ -44,8 +44,32 @@ class PostViewStore(
         context.socialSimPostViewsDataStore.edit { preferences ->
             val viewers = preferences[viewersKey].orEmpty().toMutableSet()
             viewers.add(viewerAccountId)
-            result = viewers.size
+            result = maxOf(viewers.size, preferences[countKey] ?: 0)
             preferences[viewersKey] = viewers
+            preferences[countKey] = result
+        }
+
+        return result
+    }
+
+    /**
+     * Records a distinct AI read/action event and keeps views at least as
+     * high as the post's current like + repost + reply interaction total.
+     * This stays in Preferences DataStore so Room v4 remains untouched.
+     */
+    suspend fun recordAutonomyView(
+        postId: String,
+        minimumViewCount: Int
+    ): Int {
+        require(postId.isNotBlank()) { "A post ID is required." }
+        val countKey = intPreferencesKey(countKeyName(postId))
+        val viewersKey = stringSetPreferencesKey(viewersKeyName(postId))
+        var result = 0
+
+        context.socialSimPostViewsDataStore.edit { preferences ->
+            val knownViewers = preferences[viewersKey]?.size ?: 0
+            val currentCount = maxOf(preferences[countKey] ?: 0, knownViewers)
+            result = maxOf(currentCount + 1, minimumViewCount.coerceAtLeast(0))
             preferences[countKey] = result
         }
 
