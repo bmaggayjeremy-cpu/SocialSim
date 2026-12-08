@@ -50,6 +50,7 @@ object LlamaRuntimeStatusHub {
     }
 
     private var operationStartedAtNanos = 0L
+    private var lastElapsedSeconds = 0.0
 
     internal fun publish(value: LlamaRuntimeStatus) {
         val busy = value.state == LlamaRuntimeState.LIBRARY_LOADING ||
@@ -58,9 +59,15 @@ object LlamaRuntimeStatusHub {
             value.state == LlamaRuntimeState.UNLOADING
         val now = System.nanoTime()
         if (busy && operationStartedAtNanos == 0L) operationStartedAtNanos = now
+        if (!busy && operationStartedAtNanos > 0L) {
+            lastElapsedSeconds =
+                (now - operationStartedAtNanos).coerceAtLeast(0L) / 1_000_000_000.0
+        }
         val elapsed = if (busy && operationStartedAtNanos > 0L) {
             (now - operationStartedAtNanos).coerceAtLeast(0L) / 1_000_000_000.0
-        } else 0.0
+        } else {
+            lastElapsedSeconds
+        }
         mutableStatus.value = value.copy(
             executingThreadName = Thread.currentThread().name,
             elapsedSeconds = elapsed
