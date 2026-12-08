@@ -80,3 +80,5 @@ jobs:
           overwrite_files: true
           fail_on_unmatched_files: true
           files: app/build/outputs/apk/debug/app-debug.apk
+
+# Fresh-build trigger: workflow structure reviewed on 2026-12-08.
