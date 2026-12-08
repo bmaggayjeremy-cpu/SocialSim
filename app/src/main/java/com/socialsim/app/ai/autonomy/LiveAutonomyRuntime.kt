@@ -223,13 +223,15 @@ object LiveAutonomyRuntime {
         private val repostEngine =
             AutonomousRepostEngine(
                 database = database,
-                modelSwapper = modelSwapper
+                modelSwapper = modelSwapper,
+                postViewStore = PostViewStore(appContext)
             )
 
         private val mediaReactionEngine =
             MediaAwarePostReactionEngine(
                 database = database,
-                modelSwapper = modelSwapper
+                modelSwapper = modelSwapper,
+                postViewStore = PostViewStore(appContext)
             )
 
         private val scope =
