@@ -180,6 +180,30 @@ std::string tokenText(const llama_vocab* vocab, llama_token token) {
     }
     return n > 0 ? std::string(buffer.data(), static_cast<size_t>(n)) : std::string();
 }
+std::string stripThinkingBlocks(const std::string& input) {
+    std::string output;
+    size_t cursor = 0;
+    while (cursor < input.size()) {
+        const size_t open = input.find("<think>", cursor);
+        if (open == std::string::npos) {
+            output.append(input, cursor, std::string::npos);
+            break;
+        }
+        output.append(input, cursor, open - cursor);
+        const size_t close = input.find("</think>", open + 7);
+        if (close == std::string::npos) {
+            // An unfinished reasoning block is never exposed as a character reply.
+            break;
+        }
+        cursor = close + 8;
+    }
+
+    const size_t first = output.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const size_t last = output.find_last_not_of(" \t\r\n");
+    return output.substr(first, last - first + 1);
+}
+
 std::string escapeJson(const std::string& value) {
     std::string out;
     for (unsigned char c : value) {
@@ -482,16 +506,13 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         }
         std::string formattedPrompt(
             formattedBuffer.data(), static_cast<size_t>(formattedLength));
-        // LFM3's native ChatML template opens the assistant turn with <think>.
-        // Qwen3 social replies instead receive the documented /no_think switch above.
-        if (state->isLfm3) {
-            formattedPrompt += "<think>\n";
-        }
+        // Do not add LFM3's optional <think> assistant prefix for short social replies.
+        // Any reasoning block emitted despite that is removed before Kotlin receives output.
         progress.publish(std::string("CHAT_FORMAT_APPLIED family=") +
             (state->chatTemplate.find("<|im_start|>") != std::string::npos
                 ? "ChatML" : "model-native") +
             " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no") +
-            " lfm3_thinking_prefix=" + (state->isLfm3 ? "yes" : "no"));
+            " lfm3_thinking_prefix=no lfm3_think_filter=yes");
 
         progress.publish("TOKENIZING");
         if (formattedPrompt.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
@@ -575,7 +596,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
                 generatedTimerStarted = false;
                 stage = Stage::COMPLETE;
                 return resultJson(env, true, false, stageName(stage),
-                    "End-of-generation token received. | " + timingSummary(), output);
+                    "End-of-generation token received. | " + timingSummary(), stripThinkingBlocks(output));
             }
             ++generatedTokenCount;
             output += tokenText(state->vocab, token);
@@ -599,7 +620,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         generatedTimerStarted = false;
         stage = Stage::COMPLETE;
         return resultJson(env, true, false, stageName(stage),
-            "Generation completed at token limit. | " + timingSummary(), output);
+            "Generation completed at token limit. | " + timingSummary(), stripThinkingBlocks(output));
     } catch (const std::exception& e) {
         return fail(std::string("Native exception: ") + e.what(), expired());
     } catch (...) { return fail("Unknown native generation failure.", expired()); }
