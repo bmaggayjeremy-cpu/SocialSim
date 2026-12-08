@@ -34,6 +34,19 @@ object LlamaRuntimeStatusHub {
     val status: kotlinx.coroutines.flow.StateFlow<LlamaRuntimeStatus> =
         mutableStatus
 
+    /**
+     * Clears any process-local runtime display left behind before the
+     * application initialized. Runtime activity is process-scoped; a
+     * previous process cannot still be generating after a fresh launch.
+     */
+    fun resetForApplicationStart() {
+        mutableStatus.value = LlamaRuntimeStatus(
+            state = LlamaRuntimeState.NOT_INITIALIZED,
+            message = "AI runtime is not initialized.",
+            activeModelName = null
+        )
+    }
+
     internal fun publish(value: LlamaRuntimeStatus) {
         mutableStatus.value = value
     }
