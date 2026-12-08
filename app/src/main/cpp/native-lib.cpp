@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include "llama.h"
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -60,6 +61,8 @@ struct ModelState {
     llama_context* context = nullptr;
     llama_sampler* sampler = nullptr;
     const llama_vocab* vocab = nullptr;
+    std::string chatTemplate;
+    bool isQwen3 = false;
     std::mutex generationMutex;
     std::atomic<int64_t> deadlineNanos{0};
     std::atomic<bool> abortCallbackFired{false};
@@ -307,6 +310,33 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         state->vocab = llama_model_get_vocab(state->model);
         if (!state->vocab) { LOG_ERROR("Model vocabulary is unavailable."); return 0; }
 
+        const char* embeddedTemplate = llama_model_chat_template(state->model, nullptr);
+        if (!embeddedTemplate || !*embeddedTemplate) {
+            LOG_ERROR("The selected GGUF does not contain an embedded chat template.");
+            progress.publish("CHAT_TEMPLATE_ERROR missing embedded tokenizer.chat_template");
+            return 0;
+        }
+        state->chatTemplate = embeddedTemplate;
+
+        char architectureBuffer[128] = {};
+        char modelNameBuffer[256] = {};
+        char descriptionBuffer[512] = {};
+        llama_model_meta_val_str(state->model, "general.architecture",
+            architectureBuffer, sizeof(architectureBuffer));
+        llama_model_meta_val_str(state->model, "general.name",
+            modelNameBuffer, sizeof(modelNameBuffer));
+        llama_model_desc(state->model, descriptionBuffer, sizeof(descriptionBuffer));
+        std::string modelIdentity = std::string(architectureBuffer) + " " +
+            modelNameBuffer + " " + descriptionBuffer;
+        std::transform(modelIdentity.begin(), modelIdentity.end(), modelIdentity.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        state->isQwen3 = modelIdentity.find("qwen3") != std::string::npos;
+        const bool chatMlTemplate =
+            state->chatTemplate.find("<|im_start|>") != std::string::npos;
+        progress.publish(std::string("CHAT_TEMPLATE source=GGUF family=") +
+            (chatMlTemplate ? "ChatML" : "model-native") +
+            " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no"));
+
         progress.publish("INIT_CONTEXT n_ctx=" + std::to_string(std::min<uint32_t>(static_cast<uint32_t>(contextSize), MAX_CONTEXT_SIZE)));
         // Standard llama.cpp CPU defaults; no flash-attention or KV quantization overrides.
         llama_context_params cp = llama_context_default_params();
@@ -332,9 +362,20 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         }
         state->sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
         if (!state->sampler) { LOG_ERROR("Could not create sampler chain."); return 0; }
-        llama_sampler* greedy = llama_sampler_init_greedy();
-        if (!greedy) { LOG_ERROR("Could not initialize greedy sampler."); return 0; }
-        llama_sampler_chain_add(state->sampler, greedy);
+        llama_sampler* penalties = llama_sampler_init_penalties(
+            llama_vocab_n_tokens(state->vocab), 64, 1.10f, 0.0f, 0.0f);
+        if (!penalties) { LOG_ERROR("Could not initialize repetition penalty sampler."); return 0; }
+        llama_sampler_chain_add(state->sampler, penalties);
+        llama_sampler* topP = llama_sampler_init_top_p(0.90f, 1);
+        if (!topP) { LOG_ERROR("Could not initialize top-p sampler."); return 0; }
+        llama_sampler_chain_add(state->sampler, topP);
+        llama_sampler* temperature = llama_sampler_init_temp(0.70f);
+        if (!temperature) { LOG_ERROR("Could not initialize temperature sampler."); return 0; }
+        llama_sampler_chain_add(state->sampler, temperature);
+        llama_sampler* distribution = llama_sampler_init_dist(LLAMA_DEFAULT_SEED);
+        if (!distribution) { LOG_ERROR("Could not initialize distribution sampler."); return 0; }
+        llama_sampler_chain_add(state->sampler, distribution);
+        progress.publish("SAMPLING_CONFIG temperature=0.70 top_p=0.90 repeat_penalty=1.10 penalty_last_n=64");
 
         const jlong handle = nextHandle.fetch_add(1);
         { std::lock_guard<std::mutex> lock(registryMutex); registry.emplace(handle, state); }
@@ -412,14 +453,46 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         return resultJson(env, false, timeout, stageName(stage), detailed, "");
     };
     try {
+        progress.publish("CHAT_FORMATTING");
+        const std::string systemMessage =
+            "You are the SocialSim character described in the user's context. " 
+            "Reply naturally and directly as that character. Do not continue or reproduce the prompt.";
+        std::string userMessage = text;
+        if (state->isQwen3) {
+            userMessage += "\n\n/no_think";
+        }
+        const llama_chat_message messages[] = {
+            {"system", systemMessage.c_str()},
+            {"user", userMessage.c_str()}
+        };
+        const int32_t formattedSize = llama_chat_apply_template(
+            state->chatTemplate.c_str(), messages, 2, true, nullptr, 0);
+        if (formattedSize <= 0) {
+            return fail("llama.cpp could not apply the GGUF's embedded chat template.");
+        }
+        std::vector<char> formattedBuffer(static_cast<size_t>(formattedSize) + 1, '\\0');
+        const int32_t formattedLength = llama_chat_apply_template(
+            state->chatTemplate.c_str(), messages, 2, true,
+            formattedBuffer.data(), static_cast<int32_t>(formattedBuffer.size()));
+        if (formattedLength <= 0 ||
+            formattedLength > static_cast<int32_t>(formattedBuffer.size())) {
+            return fail("llama.cpp returned an invalid formatted chat prompt.");
+        }
+        const std::string formattedPrompt(
+            formattedBuffer.data(), static_cast<size_t>(formattedLength));
+        progress.publish(std::string("CHAT_FORMAT_APPLIED family=") +
+            (state->chatTemplate.find("<|im_start|>") != std::string::npos
+                ? "ChatML" : "model-native") +
+            " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no"));
+
         progress.publish("TOKENIZING");
-        if (text.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
+        if (formattedPrompt.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
         if (expired()) return fail("Deadline reached before tokenization.", true);
-        const int32_t length = static_cast<int32_t>(text.size());
-        const int32_t needed = -llama_tokenize(state->vocab, text.c_str(), length, nullptr, 0, true, true);
+        const int32_t length = static_cast<int32_t>(formattedPrompt.size());
+        const int32_t needed = -llama_tokenize(state->vocab, formattedPrompt.c_str(), length, nullptr, 0, true, true);
         if (needed <= 0) return fail("Prompt tokenization returned no tokens.");
         std::vector<llama_token> tokens(static_cast<size_t>(needed));
-        const int32_t count = llama_tokenize(state->vocab, text.c_str(), length,
+        const int32_t count = llama_tokenize(state->vocab, formattedPrompt.c_str(), length,
             tokens.data(), needed, true, true);
         if (count <= 0) return fail("Prompt tokenization failed.");
         tokens.resize(static_cast<size_t>(count));
