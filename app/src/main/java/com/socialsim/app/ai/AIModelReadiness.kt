@@ -48,8 +48,6 @@ sealed interface AIModelReadiness {
             assignmentStore: ModelAssignmentStore,
             role: ModelRole
         ): AIModelReadiness {
-            val appContext = context.applicationContext
-
             if (!role.usesGguf) {
                 return NotConnected(
                     role = role,
@@ -75,6 +73,53 @@ sealed interface AIModelReadiness {
                     reason = "No model is assigned to ${role.displayName}."
                 )
             }
+
+            return inspectResolved(
+                context = context,
+                assignmentStore = assignmentStore,
+                role = role,
+                assignment = assignment
+            )
+        }
+
+        /**
+         * Validates the exact assignment snapshot already displayed by
+         * ManageScreen. The same pinned snapshot is supplied to the
+         * generation probe and its LlamaModelSwapper, so neither can
+         * accidentally observe a different/empty DataStore emission.
+         */
+        suspend fun inspectAssigned(
+            context: Context,
+            role: ModelRole,
+            assignment: com.socialsim.app.ai.model.ModelAssignment
+        ): AIModelReadiness {
+            if (!role.usesGguf || assignment.role != role) {
+                return NotConnected(
+                    role = role,
+                    reason = "The selected assignment does not match ${role.displayName}."
+                )
+            }
+
+            val pinnedAssignmentStore = ModelAssignmentStore(
+                context = context.applicationContext,
+                snapshotOverride = mapOf(role to assignment)
+            )
+
+            return inspectResolved(
+                context = context,
+                assignmentStore = pinnedAssignmentStore,
+                role = role,
+                assignment = assignment
+            )
+        }
+
+        private suspend fun inspectResolved(
+            context: Context,
+            assignmentStore: ModelAssignmentStore,
+            role: ModelRole,
+            assignment: com.socialsim.app.ai.model.ModelAssignment
+        ): AIModelReadiness {
+            val appContext = context.applicationContext
 
             if (assignment.fileUri.isBlank()) {
                 return NotConnected(
@@ -110,10 +155,7 @@ sealed interface AIModelReadiness {
             /*
              * A valid GGUF file alone is not sufficient.
              * Confirm that the app's native local inference provider
-             * can actually be initialized.
-             *
-             * Initialization loads the native library only; it does
-             * not load a multi-gigabyte model into RAM.
+             * can actually generate a non-empty response.
              */
             val providerResult = try {
                 withContext(Dispatchers.IO) {
