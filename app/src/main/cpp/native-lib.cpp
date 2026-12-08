@@ -21,7 +21,7 @@ constexpr int64_t GENERATION_TIMEOUT_MS = 90000;
 constexpr uint32_t MAX_CONTEXT_SIZE = 2048;
 constexpr uint32_t MAX_LOGICAL_BATCH = 512;
 constexpr uint32_t MAX_PHYSICAL_BATCH = 256;
-constexpr int32_t MAX_NATIVE_THREADS = 2;
+constexpr int32_t MAX_NATIVE_THREADS = 1;
 
 enum class Stage { TOKENIZING, PROMPT_DECODE, SAMPLING, TOKEN_LOOP, TIMED_OUT, COMPLETE, ERROR };
 const char* stageName(Stage s) {
