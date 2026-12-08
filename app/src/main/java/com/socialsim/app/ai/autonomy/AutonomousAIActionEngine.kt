@@ -219,34 +219,29 @@ class AutonomousAIActionEngine(
                 relationships = relationshipSignals
             )
 
-        val interactionContext =
-            buildInteractionContext(
-                character = character,
-                profileWeights = profileWeights,
-                relationships = relationshipSignals,
-                directedMetricsSignals = directedMetricsSignals,
-                candidatePosts = candidatePosts,
-                candidateAccounts = candidateAccounts
-            )
-
-        val basePrompt =
-            promptBuilder.buildPrompt(
-                characterId = character.id,
-                modelRole = modelRole,
-                currentUserMessage =
-                    "Choose and perform one natural autonomous social-network action.",
-                recentMessages = emptyList(),
-                interactionContext = interactionContext,
-                maximumRecentMessages = 0,
-                maximumMemoriesPerLayer = MAX_PROFILE_MEMORIES
-            )
-
-        val finalPrompt =
-            buildPersonalizedGenerationPrompt(
-                character = character,
-                profileWeights = profileWeights,
-                basePrompt = basePrompt
-            )
+        // Mobile-first prompt: one short persona and at most one post.
+        // Keep the complete prompt below 900 characters before tokenization.
+        val selectedPost = candidatePosts.firstOrNull()
+        val finalPrompt = buildString {
+            append("You are ").append(character.displayName.take(48))
+            append(" (@").append(account.username.take(32)).append("). ")
+            append(character.bio.take(120)).append(' ')
+            append("Personality: ").append(character.personality.take(120)).append(". ")
+            append("Interests: ").append(character.likes.take(100)).append(". ")
+            if (selectedPost != null) {
+                append("Post ID=").append(selectedPost.post.id)
+                append(" by ").append(selectedPost.authorName.take(40)).append(": ")
+                append(selectedPost.post.content.take(200)).append(". ")
+            } else {
+                append("No suitable post candidate. ")
+            }
+            append("Choose exactly one action: POST, LIKE, COMMENT, REPOST, or BOOKMARK. ")
+            append("Use only the shown post ID. Never invent IDs. ")
+            append("POST JSON: {\"action\":\"POST\",\"content\":\"...\"}. ")
+            append("LIKE/REPOST/BOOKMARK JSON: {\"action\":\"LIKE|REPOST|BOOKMARK\",\"postId\":\"...\"}. ")
+            append("COMMENT JSON: {\"action\":\"COMMENT\",\"postId\":\"...\",\"content\":\"...\"}. ")
+            append("Return one JSON object only.")
+        }.take(900)
 
         val generated =
             modelSwapper.generate(
