@@ -283,18 +283,36 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         const uint32_t batch = llama_n_batch(state->context);
         if (!ctx || !batch) return fail("llama.cpp reported zero context or batch capacity.");
         if (tokens.size() >= ctx) return fail("Prompt exceeds available context capacity.");
-        if (tokens.size() > batch) return fail("Prompt token count exceeds configured n_batch.");
 
         llama_memory_clear(llama_get_memory(state->context), true);
         llama_sampler_reset(state->sampler);
         stage = Stage::PROMPT_DECODE;
-        progress.publish("PROMPT_DECODE nTokens=" + std::to_string(count));
-        llama_batch promptBatch = llama_batch_get_one(tokens.data(), count);
-        const int32_t promptStatus = llama_decode(state->context, promptBatch);
-        if (promptStatus != 0) {
-            if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
-            if (expired()) return fail("Prompt decode exceeded the 30-second native deadline.", true);
-            return fail("llama_decode(prompt) returned status " + std::to_string(promptStatus) + ".");
+        const int32_t chunkCapacity = static_cast<int32_t>(batch);
+        const int32_t chunkCount = (count + chunkCapacity - 1) / chunkCapacity;
+        for (int32_t chunkIndex = 0; chunkIndex < chunkCount; ++chunkIndex) {
+            if (expired()) return fail("Prompt prefill exceeded the 30-second native deadline.", true);
+            const int32_t tokenOffset = chunkIndex * chunkCapacity;
+            const int32_t chunkTokens = std::min(chunkCapacity, count - tokenOffset);
+            progress.publish(
+                "PROMPT_DECODE chunk=" + std::to_string(chunkIndex + 1) +
+                "/" + std::to_string(chunkCount) +
+                " tokens=" + std::to_string(tokenOffset + chunkTokens) +
+                "/" + std::to_string(count)
+            );
+            llama_batch promptBatch = llama_batch_get_one(
+                tokens.data() + tokenOffset,
+                chunkTokens
+            );
+            const int32_t promptStatus = llama_decode(state->context, promptBatch);
+            if (promptStatus != 0) {
+                if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
+                if (expired()) return fail("Prompt decode exceeded the 30-second native deadline.", true);
+                return fail(
+                    "llama_decode(prompt chunk " + std::to_string(chunkIndex + 1) +
+                    "/" + std::to_string(chunkCount) + ") returned status " +
+                    std::to_string(promptStatus) + "."
+                );
+            }
         }
 
         const uint32_t remaining = ctx - static_cast<uint32_t>(count);
