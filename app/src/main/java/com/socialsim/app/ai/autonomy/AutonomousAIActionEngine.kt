@@ -15,6 +15,7 @@ import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.entity.PostLikeEntity
 import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostBookmarkStore
+import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.RelationshipMetrics
 import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.data.repository.RelationshipRepository
@@ -29,7 +30,8 @@ class AutonomousAIActionEngine(
     private val database: AppDatabase,
     private val modelSwapper: LlamaModelSwapper,
     private val relationshipMetricsStore: RelationshipMetricsStore? = null,
-    private val bookmarkStore: PostBookmarkStore? = null
+    private val bookmarkStore: PostBookmarkStore? = null,
+    private val postViewStore: PostViewStore
 ) {
 
     companion object {
@@ -42,7 +44,7 @@ class AutonomousAIActionEngine(
 
         private const val MAX_TIMELINE_SCAN = 100
         private const val MAX_PROFILE_MEMORIES = 3
-        private const val MAX_GENERATION_TOKENS = 36
+        private const val MAX_GENERATION_TOKENS = 256
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val LONELINESS_ACTIVITY_WINDOW_MILLIS =
             7L * 24L * 60L * 60L * 1000L
@@ -213,6 +215,11 @@ class AutonomousAIActionEngine(
                 relationships = relationshipSignals
             )
 
+        // Every candidate in this bounded set was read/evaluated by this character.
+        for (candidate in candidatePosts) {
+            recordAutonomyPostView(candidate.post.id)
+        }
+
         val candidateAccounts =
             selectPersonalizedAccounts(
                 ownAccountId = account.id,
@@ -261,6 +268,23 @@ class AutonomousAIActionEngine(
             candidatePosts = candidatePosts,
             candidateAccounts = candidateAccounts
         )
+    }
+
+    private suspend fun recordAutonomyPostView(postId: String) {
+        val post = postDao.getById(postId) ?: return
+        val interactionCount = (
+            post.likeCount.toLong() +
+                post.repostCount.toLong() +
+                post.replyCount.toLong()
+            ).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0)
+        try {
+            postViewStore.recordAutonomyView(
+                postId = postId,
+                minimumViewCount = interactionCount
+            )
+        } catch (_: Exception) {
+            // View telemetry must never prevent a character action.
+        }
     }
 
     // =========================================================
@@ -1270,6 +1294,7 @@ class AutonomousAIActionEngine(
             return AutonomousActionResult("BOOKMARK", false, "This post is already in Favorites.")
         }
         store.setFavorite(account.id, post.id, true)
+        recordAutonomyPostView(post.id)
         simulationRepository.recordActivity(
             characterId = character.id,
             activityType = "BOOKMARKED_POST",
@@ -1316,6 +1341,7 @@ class AutonomousAIActionEngine(
         if (!created) {
             return AutonomousActionResult("REPOST", false, "The repost could not be saved.")
         }
+        recordAutonomyPostView(original.id)
         simulationRepository.recordActivity(
             characterId = character.id,
             activityType = "REPOSTED",
@@ -1402,6 +1428,7 @@ class AutonomousAIActionEngine(
 
             interactionDao.incrementLikeCount(post.id)
         }
+        recordAutonomyPostView(post.id)
 
         val targetCharacterId =
             post.authorCharacterId
@@ -1484,6 +1511,7 @@ class AutonomousAIActionEngine(
             )
 
         interactionDao.insertCommentAndUpdateCount(comment)
+        recordAutonomyPostView(parentPost.id)
 
         val targetCharacterId =
             parentPost.authorCharacterId
