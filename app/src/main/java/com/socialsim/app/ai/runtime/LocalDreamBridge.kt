@@ -269,7 +269,7 @@ class LocalDreamBridge {
 
             mutableStatus.value = LocalDreamStatus(
                 isReady = false,
-                message = "Image generation failed: "
+                message = "Image generation failed: " +
                     (exception.message ?: "Unknown error.")
             )
 
