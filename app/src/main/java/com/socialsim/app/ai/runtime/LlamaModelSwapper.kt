@@ -10,6 +10,7 @@ import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.model.ModelFileValidator
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -364,6 +365,8 @@ class LlamaModelSwapper(
                             "Local LLM Server"
                         )
                         return@withNativeModelLock serverOutput
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
                     } catch (serverException: Exception) {
                         updateStatus(
                             LlamaRuntimeState.ERROR,
@@ -491,6 +494,8 @@ class LlamaModelSwapper(
 
                 nativeResult.output
 
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (exception: Exception) {
                 if (serverSettings.enabled) {
                     try {
