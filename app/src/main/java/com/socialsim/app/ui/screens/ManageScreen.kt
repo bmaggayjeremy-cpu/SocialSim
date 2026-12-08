@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -58,6 +59,9 @@ import com.socialsim.app.ai.runtime.LlamaRuntimeStatusHub
 import com.socialsim.app.ai.runtime.LlamaGenerationPriority
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LocalDreamBridge
+import com.socialsim.app.ai.runtime.LocalLlmServerBridge
+import com.socialsim.app.ai.runtime.LocalLlmServerSettings
+import com.socialsim.app.ai.runtime.LocalLlmServerStore
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.repository.AutonomySettings
 import com.socialsim.app.data.repository.AutonomySettingsStore
@@ -109,6 +113,10 @@ fun ManageScreen(
     }
 
     val localDream = localDreamBridge
+    val localLlmServerStore = remember(context) { LocalLlmServerStore(context.applicationContext) }
+    val localLlmServerBridge = remember { LocalLlmServerBridge() }
+    val localLlmServerSettings by localLlmServerStore.settings.collectAsState(initial = LocalLlmServerSettings())
+    val localLlmServerStatus by localLlmServerBridge.status.collectAsState()
 
     val database = remember(context) {
         AppDatabase.getDatabase(context)
@@ -479,6 +487,18 @@ fun ManageScreen(
                     validationResults = validationResults,
                     localDreamStatusMessage = localDreamStatus.message,
                     localDreamReady = localDreamStatus.isReady,
+                    localLlmServerSettings = localLlmServerSettings,
+                    localLlmServerStatusMessage = localLlmServerStatus.message,
+                    localLlmServerReady = localLlmServerStatus.isReady,
+                    onLocalLlmServerEnabledChanged = { enabled ->
+                        scope.launch { localLlmServerStore.setEnabled(enabled) }
+                    },
+                    onLocalLlmServerUrlChanged = { url ->
+                        scope.launch { localLlmServerStore.setBaseUrl(url) }
+                    },
+                    onCheckLocalLlmServer = {
+                        scope.launch { localLlmServerBridge.checkHealth(localLlmServerSettings.baseUrl) }
+                    },
                     pickerMessage = pickerMessage,
                     onChooseModel = { role ->
                         selectedRole = role
@@ -827,6 +847,12 @@ private fun ModelManagerLocker(
     validationResults: Map<ModelRole, ModelFileInfo>,
     localDreamStatusMessage: String,
     localDreamReady: Boolean,
+    localLlmServerSettings: LocalLlmServerSettings,
+    localLlmServerStatusMessage: String,
+    localLlmServerReady: Boolean,
+    onLocalLlmServerEnabledChanged: (Boolean) -> Unit,
+    onLocalLlmServerUrlChanged: (String) -> Unit,
+    onCheckLocalLlmServer: () -> Unit,
     pickerMessage: String?,
     onChooseModel: (ModelRole) -> Unit,
     onRemoveModel: (ModelRole) -> Unit,
@@ -845,6 +871,54 @@ private fun ModelManagerLocker(
             subtitle = "Four independent AI roles",
             onBack = onBack
         )
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Local OpenAI-Compatible LLM Server",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Enable local HTTP server")
+                    Switch(
+                        checked = localLlmServerSettings.enabled,
+                        onCheckedChange = onLocalLlmServerEnabledChanged
+                    )
+                }
+                OutlinedTextField(
+                    value = localLlmServerSettings.baseUrl,
+                    onValueChange = onLocalLlmServerUrlChanged,
+                    label = { Text("Local server URL") },
+                    placeholder = { Text("http://127.0.0.1:8080") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = localLlmServerStatusMessage,
+                    color = if (localLlmServerReady) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "When enabled and reachable, SocialSim uses /v1/chat/completions first for social actions, DMs, roleplay, and Test Generation. If HTTP fails, GGUF is tried; native failure also retries HTTP.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onCheckLocalLlmServer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Check Local LLM Server")
+                }
+            }
+        }
 
         ModelRole.entries.forEach { role ->
             val assignment = assignments[role]
@@ -1068,6 +1142,16 @@ private fun AutonomyLocker(
 
                 Text(
                     text = runtimeMessage,
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                Text(
+                    text = "Executing thread: " + runtimeStatus.executingThreadName,
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                Text(
+                    text = "Elapsed: " + String.format(Locale.US, "%.2f", runtimeStatus.elapsedSeconds) + " seconds",
                     style = MaterialTheme.typography.bodySmall
                 )
 
