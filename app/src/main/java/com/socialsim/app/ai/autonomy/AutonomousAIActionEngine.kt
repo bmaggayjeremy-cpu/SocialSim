@@ -324,11 +324,15 @@ class AutonomousAIActionEngine(
                 it.post.visibility.equals("PUBLIC", ignoreCase = true) &&
                 !it.post.postType.equals("REPOST", ignoreCase = true)
         }
-        val unliked = eligiblePosts.filter {
-            interactionDao.getLike(it.post.id, account.id) == null
-        }
-        val unreposted = eligiblePosts.filter {
-            interactionDao.getRepost(it.post.id, account.id) == null
+        val unliked = mutableListOf<ScoredPost>()
+        val unreposted = mutableListOf<ScoredPost>()
+        for (candidate in eligiblePosts) {
+            if (interactionDao.getLike(candidate.post.id, account.id) == null) {
+                unliked += candidate
+            }
+            if (interactionDao.getRepost(candidate.post.id, account.id) == null) {
+                unreposted += candidate
+            }
         }
         val favorites = bookmarkStore
             ?.observeFavoritePostIds(account.id)
