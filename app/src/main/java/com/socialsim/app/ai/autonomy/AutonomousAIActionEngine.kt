@@ -230,7 +230,11 @@ class AutonomousAIActionEngine(
             } else {
                 append("No candidate post. ")
             }
-            append("Pick POST/LIKE/COMMENT/REPOST/BOOKMARK. ")
+            if (selectedPost != null && selectedPost.post.id in priorityHumanReplyIds) {
+                append("This is a recent human reply to your own post. Acknowledge it naturally; choose COMMENT to reply or LIKE to acknowledge. ")
+            } else {
+                append("Pick POST/LIKE/COMMENT/REPOST/BOOKMARK. ")
+            }
             append("JSON only; exact postId for existing-post actions; content for POST/COMMENT.")
         }.take(300)
 
@@ -676,17 +680,55 @@ class AutonomousAIActionEngine(
         relationships: Map<String, RelationshipSignal>
     ): List<ScoredPost> {
 
-        val recentPosts =
-            postDao.getTimeline()
-                .first()
-                .asSequence()
-                .filter { !it.isDeleted }
-                .filter { it.visibility == "PUBLIC" }
-                .filter { it.authorAccountId != ownAccountId }
-                .take(MAX_TIMELINE_SCAN)
-                .toList()
-
         val now = System.currentTimeMillis()
+        val timeline = postDao.getTimeline()
+            .first()
+            .asSequence()
+            .filter { !it.isDeleted && it.visibility == "PUBLIC" }
+            .take(MAX_TIMELINE_SCAN)
+            .toList()
+
+        // A recent MAIN/ALT reply to one of this character's own posts is
+        // an actionable notification. Exclude replies already liked or
+        // answered by this character so cycles do not repeat the same action.
+        val replyWindowStart = now - 7L * 24L * 60L * 60L * 1000L
+        val ownRecentPostIds = timeline.asSequence()
+            .filter {
+                it.authorAccountId == ownAccountId &&
+                    it.parentPostId.isNullOrBlank() &&
+                    !it.postType.equals("REPOST", ignoreCase = true) &&
+                    it.createdAt >= replyWindowStart
+            }
+            .map { it.id }
+            .toSet()
+        val alreadyAnsweredReplyIds = timeline.asSequence()
+            .filter { it.authorAccountId == ownAccountId }
+            .mapNotNull { it.parentPostId }
+            .toSet()
+        val priorityHumanReplyIds = linkedSetOf<String>()
+
+        for (reply in timeline) {
+            if (
+                reply.parentPostId !in ownRecentPostIds ||
+                reply.authorAccountId == ownAccountId ||
+                reply.createdAt < replyWindowStart ||
+                reply.id in alreadyAnsweredReplyIds
+            ) {
+                continue
+            }
+
+            val replyAuthor = accountDao.getById(reply.authorAccountId)
+                ?: continue
+            val isMainOrAlt = replyAuthor.accountType.equals("MAIN", true) ||
+                replyAuthor.accountType.equals("ALT", true)
+            if (!isMainOrAlt || !replyAuthor.isActive) continue
+            if (interactionDao.getLike(reply.id, ownAccountId) != null) continue
+
+            priorityHumanReplyIds += reply.id
+        }
+
+        val recentPosts = timeline
+            .filter { it.authorAccountId != ownAccountId }
         val scored = mutableListOf<ScoredPost>()
 
         // IMPORTANT: These lookups are suspend functions.
@@ -779,7 +821,8 @@ class AutonomousAIActionEngine(
 
         return scored
             .sortedWith(
-                compareByDescending<ScoredPost> { it.score }
+                compareByDescending<ScoredPost> { it.post.id in priorityHumanReplyIds }
+                    .thenByDescending { it.score }
                     .thenByDescending { it.post.createdAt }
             )
             .take(MAX_CANDIDATE_POSTS)
