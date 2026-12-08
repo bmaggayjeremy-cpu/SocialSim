@@ -228,10 +228,22 @@ class AutonomousAIActionEngine(
                 relationships = relationshipSignals
             )
 
-        val selectedAction = selectCycleAction(
-            account = account,
-            candidatePosts = candidatePosts
-        )
+        // Human replies to this character's own posts keep priority over
+        // the ordinary randomized feed-action mix.
+        val priorityHumanReply = candidatePosts.firstOrNull {
+            it.isPriorityHumanReply
+        }
+        val selectedAction = if (priorityHumanReply != null) {
+            GeneratedAction(
+                action = "COMMENT",
+                postId = priorityHumanReply.post.id
+            )
+        } else {
+            selectCycleAction(
+                account = account,
+                candidatePosts = candidatePosts
+            )
+        }
 
         if (selectedAction.action == "POST" || selectedAction.action == "COMMENT") {
             val selectedPost = candidatePosts.firstOrNull { it.post.id == selectedAction.postId }
