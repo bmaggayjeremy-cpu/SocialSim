@@ -1,5 +1,13 @@
 package com.socialsim.app.ai.runtime
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
 enum class LlamaRuntimeState {
     NOT_INITIALIZED,
     LIBRARY_LOADING,
@@ -42,6 +50,10 @@ object LlamaRuntimeStatusHub {
      * previous process cannot still be generating after a fresh launch.
      */
     fun resetForApplicationStart() {
+        tickerJob?.cancel()
+        tickerJob = null
+        operationStartedAtNanos = 0L
+        lastElapsedSeconds = 0.0
         mutableStatus.value = LlamaRuntimeStatus(
             state = LlamaRuntimeState.NOT_INITIALIZED,
             message = "AI runtime is not initialized.",
@@ -51,6 +63,8 @@ object LlamaRuntimeStatusHub {
 
     private var operationStartedAtNanos = 0L
     private var lastElapsedSeconds = 0.0
+    private val tickerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var tickerJob: Job? = null
 
     internal fun publish(value: LlamaRuntimeStatus) {
         val busy = value.state == LlamaRuntimeState.LIBRARY_LOADING ||
@@ -72,6 +86,24 @@ object LlamaRuntimeStatusHub {
             executingThreadName = Thread.currentThread().name,
             elapsedSeconds = elapsed
         )
-        if (!busy) operationStartedAtNanos = 0L
+        if (busy && tickerJob == null) {
+            tickerJob = tickerScope.launch {
+                while (isActive) {
+                    delay(1000L)
+                    val startedAt = operationStartedAtNanos
+                    if (startedAt == 0L) break
+                    val current = mutableStatus.value
+                    val seconds =
+                        (System.nanoTime() - startedAt).coerceAtLeast(0L) / 1_000_000_000.0
+                    mutableStatus.value = current.copy(elapsedSeconds = seconds)
+                }
+                tickerJob = null
+            }
+        }
+        if (!busy) {
+            operationStartedAtNanos = 0L
+            tickerJob?.cancel()
+            tickerJob = null
+        }
     }
 }
