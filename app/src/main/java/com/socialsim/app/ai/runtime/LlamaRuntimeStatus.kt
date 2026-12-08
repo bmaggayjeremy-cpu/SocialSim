@@ -15,7 +15,9 @@ data class LlamaRuntimeStatus(
     val state: LlamaRuntimeState =
         LlamaRuntimeState.NOT_INITIALIZED,
     val message: String = "AI runtime is not initialized.",
-    val activeModelName: String? = null
+    val activeModelName: String? = null,
+    val executingThreadName: String = Thread.currentThread().name,
+    val elapsedSeconds: Double = 0.0
 )
 
 /**
@@ -47,7 +49,22 @@ object LlamaRuntimeStatusHub {
         )
     }
 
+    private var operationStartedAtNanos = 0L
+
     internal fun publish(value: LlamaRuntimeStatus) {
-        mutableStatus.value = value
+        val busy = value.state == LlamaRuntimeState.LIBRARY_LOADING ||
+            value.state == LlamaRuntimeState.LOADING_MODEL ||
+            value.state == LlamaRuntimeState.GENERATING ||
+            value.state == LlamaRuntimeState.UNLOADING
+        val now = System.nanoTime()
+        if (busy && operationStartedAtNanos == 0L) operationStartedAtNanos = now
+        val elapsed = if (busy && operationStartedAtNanos > 0L) {
+            (now - operationStartedAtNanos).coerceAtLeast(0L) / 1_000_000_000.0
+        } else 0.0
+        mutableStatus.value = value.copy(
+            executingThreadName = Thread.currentThread().name,
+            elapsedSeconds = elapsed
+        )
+        if (!busy) operationStartedAtNanos = 0L
     }
 }
