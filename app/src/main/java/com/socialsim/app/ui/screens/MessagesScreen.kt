@@ -1125,7 +1125,8 @@ private fun DirectMessagesContent(
                                 recipientReplyStatus.orEmpty().contains("error", ignoreCase = true) ||
                                 recipientReplyStatus.orEmpty().contains("timed out", ignoreCase = true) ||
                                 recipientReplyStatus.orEmpty().contains("could not", ignoreCase = true) ||
-                                recipientReplyStatus.orEmpty().contains("taking longer", ignoreCase = true) ->
+                                recipientReplyStatus.orEmpty().contains("taking longer", ignoreCase = true) ||
+                                recipientReplyStatus.orEmpty().contains("exceeded", ignoreCase = true) ->
                                 MaterialTheme.colorScheme.error
                             else -> MessagesSecondaryText
                         },

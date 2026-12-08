@@ -863,8 +863,10 @@ object LiveAutonomyRuntime {
                                     .reactToRelevantMediaPost(character.id)
                             } catch (exception: CancellationException) {
                                 throw exception
-                            } catch (_: Exception) {
-                                // Continue to the next eligible character.
+                            } catch (exception: Exception) {
+                                LiveAutonomyRuntime.updateStatus(
+                                    "${character.displayName}: media reaction failed — ${exception.message ?: exception.javaClass.simpleName}"
+                                )
                             }
                         }
                     }
@@ -916,6 +918,12 @@ object LiveAutonomyRuntime {
                             continue
                         }
 
+                        val actionWatchdog = scope.launch {
+                            delay(35_000L)
+                            LiveAutonomyRuntime.updateStatus(
+                                "${character.displayName}: social generation is still running after 35 seconds. The local native model call cannot be force-stopped while it is executing."
+                            )
+                        }
                         val actionResult = try {
                             actionEngine.performOneAction(character.id).getOrElse { throw it }
                         } catch (exception: CancellationException) {
@@ -923,6 +931,8 @@ object LiveAutonomyRuntime {
                         } catch (exception: Exception) {
                             LiveAutonomyRuntime.updateStatus("${character.displayName}: action failed — ${exception.message ?: exception.javaClass.simpleName}")
                             continue
+                        } finally {
+                            actionWatchdog.cancel()
                         }
 
                         if (actionResult.performed) {
