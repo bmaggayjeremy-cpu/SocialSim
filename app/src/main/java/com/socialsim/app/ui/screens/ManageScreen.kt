@@ -47,6 +47,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.socialsim.app.ai.AIModelReadiness
 import com.socialsim.app.ai.autonomy.AutonomyWorker
+import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.model.ModelFileInfo
 import com.socialsim.app.ai.model.ModelFileValidator
@@ -127,6 +128,7 @@ fun ManageScreen(
     val autonomySettings by autonomySettingsStore.settings.collectAsState(
         initial = AutonomySettings()
     )
+    val liveAutonomyStatus by LiveAutonomyRuntime.status.collectAsState()
 
     val runtimeStatus by LlamaRuntimeStatusHub.status.collectAsState()
     val localDreamStatus by localDream.status.collectAsState()
@@ -1145,6 +1147,15 @@ private fun AutonomyLocker(
                 Text(
                     text = manualCycleMessage,
                     style = MaterialTheme.typography.bodyMedium
+                )
+
+                Text(
+                    text = "Live runtime: $liveAutonomyStatus",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (
+                        liveAutonomyStatus.contains("failed", ignoreCase = true) ||
+                        liveAutonomyStatus.contains("error", ignoreCase = true)
+                    ) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 if (!autonomySettings.isEnabled) {

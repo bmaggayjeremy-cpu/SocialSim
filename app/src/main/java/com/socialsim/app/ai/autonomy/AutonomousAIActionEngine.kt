@@ -14,6 +14,7 @@ import com.socialsim.app.data.entity.DirectMessageEntity
 import com.socialsim.app.data.entity.PostEntity
 import com.socialsim.app.data.entity.PostLikeEntity
 import com.socialsim.app.data.repository.MemoryRepository
+import com.socialsim.app.data.repository.PostBookmarkStore
 import com.socialsim.app.data.repository.RelationshipMetrics
 import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.data.repository.RelationshipRepository
@@ -27,21 +28,22 @@ import kotlin.math.min
 class AutonomousAIActionEngine(
     private val database: AppDatabase,
     private val modelSwapper: LlamaModelSwapper,
-    private val relationshipMetricsStore: RelationshipMetricsStore? = null
+    private val relationshipMetricsStore: RelationshipMetricsStore? = null,
+    private val bookmarkStore: PostBookmarkStore? = null
 ) {
 
     companion object {
-        const val MAX_CANDIDATE_POSTS = 8
-        const val MAX_CANDIDATE_ACCOUNTS = 8
+        const val MAX_CANDIDATE_POSTS = 5
+        const val MAX_CANDIDATE_ACCOUNTS = 4
 
         const val MAX_POST_LENGTH = 2000
         const val MAX_COMMENT_LENGTH = 1000
         const val MAX_MESSAGE_LENGTH = 1500
 
         private const val MAX_TIMELINE_SCAN = 100
-        private const val MAX_PROFILE_MEMORIES = 8
-        private const val MAX_GENERATION_TOKENS = 192
-        private const val MODEL_CONTEXT_SIZE = 2048
+        private const val MAX_PROFILE_MEMORIES = 3
+        private const val MAX_GENERATION_TOKENS = 96
+        private const val MODEL_CONTEXT_SIZE = 1536
         private const val LONELINESS_ACTIVITY_WINDOW_MILLIS =
             7L * 24L * 60L * 60L * 1000L
     }
@@ -254,7 +256,12 @@ class AutonomousAIActionEngine(
                 contextSize = MODEL_CONTEXT_SIZE
             ).getOrThrow()
 
-        val action = parseAction(generated)
+        val parsedAction = parseAction(generated)
+        val action = if (parsedAction.action == "NONE") {
+            fallbackAction(character, account, candidatePosts)
+        } else {
+            parsedAction
+        }
 
         return executeAction(
             character = character,
@@ -1030,146 +1037,67 @@ class AutonomousAIActionEngine(
         character: CharacterEntity,
         profileWeights: CharacterProfileWeights,
         basePrompt: String
-    ): String {
+    ): String = buildString {
+        appendLine("You are one fictional social-media character. Stay consistent with this character's personality, interests, dislikes, background and relationships.")
+        appendLine("Write naturally and specifically. Avoid generic filler. Never invent post IDs or account IDs.")
+        appendLine("Choose exactly one useful action. Do not choose NONE. Prefer a relevant feed interaction; create a post if no suitable interaction exists.")
+        appendLine("Allowed actions: POST, LIKE, COMMENT, DM, REPOST, BOOKMARK.")
+        appendLine("Use only IDs from the candidate lists in the character context.")
+        appendLine("POST/COMMENT/DM text must be concise: usually one or two sentences.")
+        appendLine("""POST: {"action":"POST","content":"..."}""")
+        appendLine("""LIKE: {"action":"LIKE","postId":"..."}""")
+        appendLine("""COMMENT: {"action":"COMMENT","postId":"...","content":"..."}""")
+        appendLine("""DM: {"action":"DM","accountId":"...","content":"..."}""")
+        appendLine("""REPOST: {"action":"REPOST","postId":"..."}""")
+        appendLine("""BOOKMARK: {"action":"BOOKMARK","postId":"..."}""")
+        appendLine()
+        appendLine("CHARACTER: ${character.displayName}")
+        appendLine(profileWeights.personaDescription.take(900))
+        appendLine("CHARACTER CONTEXT:")
+        appendLine(basePrompt.takeLast(4300))
+        appendLine()
+        appendLine("Return exactly one JSON object and nothing else.")
+    }
 
-        return buildString {
-
-            appendLine(
-                "You are controlling one specific fictional social-media character."
-            )
-            appendLine(
-                "You must behave as this character, not as a generic assistant."
-            )
-            appendLine()
-
-            appendLine("IDENTITY AND PERSONALITY:")
-            appendLine(profileWeights.personaDescription)
-            appendLine()
-
-            appendLine("IMPORTANT WRITING RULES:")
-            appendLine(
-                "- Keep the character's established personality and individual voice."
-            )
-            appendLine(
-                "- Use their age and life experience naturally and respectfully."
-            )
-            appendLine(
-                "- Use their stated likes, hobbies, background and interests."
-            )
-            appendLine(
-                "- Avoid topics that conflict with their stated dislikes."
-            )
-            appendLine(
-                "- Do not invent interests or life experiences that contradict the profile."
-            )
-            appendLine(
-                "- Do not make every character sound trendy, young, formal or cheerful."
-            )
-            appendLine(
-                "- Do not force age stereotypes. Use the actual character profile."
-            )
-            appendLine(
-                "- Make posts specific, believable and varied."
-            )
-            appendLine(
-                "- Comments must respond to the selected post's actual content."
-            )
-            appendLine(
-                "- DMs must consider the recipient's personality and relationship with this character."
-            )
-            appendLine(
-                "- Use relationship context naturally. Do not assume romance or intimacy."
-            )
-            appendLine(
-                "- Do not mention internal relevance scores or ranking algorithms."
-            )
-            appendLine()
-
-            appendLine("SOCIAL DRAMA AND RUMOR SIMULATION:")
-            appendLine("- Characters may independently spread, question, correct, or refuse to repeat fictional rumors when it fits their personality and relationships.")
-            appendLine("- Allow believable fictional cheating, betrayal, jealousy, misunderstandings, public callout threads, vague subtweets, thirst-trap overshares, and comment-section pile-ons.")
-            appendLine("- Characters may take sides based on their own friendships, rivalries, grudges, values, and evidence; do not make everyone agree.")
-            appendLine("- Keep scandals character-driven, varied, and consequential. Do not present unverified rumors as objective facts.")
-            appendLine("- A public post may be a vague subtweet, a callout, a rumor, or a dramatic overshare. A comment may support, challenge, defend, or pile on.")
-            appendLine("- Never expose or reproduce the contents of a private conversation as a real leaked DM. If a fictional leak is part of a story, use a clearly fictional paraphrase or invented snippet that is not taken from stored private messages.")
-            appendLine()
-            appendLine("OBSESSION BEHAVIOR:")
-            appendLine("- When a relationship is marked by an obsession signal, the character may prioritize that target, reply quickly, send a second or third follow-up DM when ignored, or make a vague post/subtweet about them.")
-            appendLine("- Keep these behaviors tied to the target and the character's established personality. Do not force obsession into unrelated interactions.")
-            appendLine("- Obsession is a fictional relationship dynamic; do not imply that the target has consented to romance.")
-            appendLine("- Directed Relationship Engine settings apply only from the source character to the exact account:<id> or character:<id> target key.")
-            appendLine("- A high loneliness score means little recent DM/post interaction in the last seven days; it is a story signal, not a claim about a real person.")
-            appendLine()
-            appendLine("UNFILTERED CHARACTER TRAITS:")
-            appendLine("Use every raw positive and negative trait below as authored. Do not discard, sanitize, average away, or replace unusual traits with generic personality labels.")
-            appendLine("Raw personality: ${character.personality}")
-            appendLine("Raw additional traits: ${character.additionalTraits}")
-            appendLine("Raw likes: ${character.likes}")
-            appendLine("Raw dislikes: ${character.dislikes}")
-            appendLine()
-            appendLine("ACTION SELECTION:")
-            appendLine(
-                "Choose one action that this character would naturally perform."
-            )
-            appendLine("Allowed actions: POST, LIKE, COMMENT, DM, NONE. Use POST and COMMENT for social drama, rumors, callouts, vague subtweets, overshares, and taking sides.")
-            appendLine(
-                "Prefer a relevant action over an action performed only to stay active."
-            )
-            appendLine("If nothing feels natural, choose NONE.")
-            appendLine()
-
-            appendLine("CONTENT LENGTH LIMITS:")
-            appendLine("POST: at most $MAX_POST_LENGTH characters.")
-            appendLine("COMMENT: at most $MAX_COMMENT_LENGTH characters.")
-            appendLine("DM: at most $MAX_MESSAGE_LENGTH characters.")
-            appendLine()
-
-            appendLine("OUTPUT FORMAT:")
-            appendLine("Return exactly one JSON object.")
-            appendLine("Do not use Markdown fences or explanations.")
-            appendLine("""POST: {"action":"POST","content":"..."}""")
-            appendLine("""LIKE: {"action":"LIKE","postId":"..."}""")
-            appendLine(
-                """COMMENT: {"action":"COMMENT","postId":"...","content":"..."}"""
-            )
-            appendLine(
-                """DM: {"action":"DM","accountId":"...","content":"..."}"""
-            )
-            appendLine("""NONE: {"action":"NONE"}""")
-            appendLine()
-
-            appendLine(
-                "Only use post IDs and account IDs from the supplied candidate lists."
-            )
-            appendLine("Never invent an ID.")
-            appendLine()
-
-            appendLine("CHARACTER-SPECIFIC GUIDANCE:")
-            appendLine(
-                "A character who enjoys gaming should naturally notice gaming-related posts."
-            )
-            appendLine(
-                "A character interested in family, cooking, gardening or practical technology " +
-                    "should be more likely to notice those subjects."
-            )
-            appendLine(
-                "A character with niche hobbies should favor those interests over unrelated trends."
-            )
-            appendLine(
-                "A character's personality should shape how they express opinions, humor, " +
-                    "affection, curiosity and disagreement."
-            )
-            appendLine()
-
-            appendLine("CURRENT CHARACTER CONTEXT:")
-            appendLine(basePrompt)
-            appendLine()
-
-            appendLine("FINAL INSTRUCTION:")
-            appendLine(
-                "Make this action unmistakably consistent with this character's identity."
-            )
+    private suspend fun fallbackAction(
+        character: CharacterEntity,
+        account: AccountEntity,
+        candidatePosts: List<ScoredPost>
+    ): GeneratedAction {
+        val unliked = candidatePosts.firstOrNull {
+            interactionDao.getLike(it.post.id, account.id) == null
         }
+        if (unliked != null) {
+            return GeneratedAction(action = "LIKE", postId = unliked.post.id)
+        }
+
+        val favorites = bookmarkStore
+            ?.observeFavoritePostIds(account.id)
+            ?.first()
+            .orEmpty()
+        val unbookmarked = candidatePosts.firstOrNull { it.post.id !in favorites }
+        if (unbookmarked != null && bookmarkStore != null) {
+            return GeneratedAction(action = "BOOKMARK", postId = unbookmarked.post.id)
+        }
+
+        val unreposted = candidatePosts.firstOrNull {
+            interactionDao.getRepost(it.post.id, account.id) == null
+        }
+        if (unreposted != null) {
+            return GeneratedAction(action = "REPOST", postId = unreposted.post.id)
+        }
+
+        val topic = character.likes
+            .split(',', ';', '\n')
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.take(48)
+        val text = if (!topic.isNullOrBlank()) {
+            "I've been thinking about $topic lately. Anyone else into it?"
+        } else {
+            "A small thought for today: the little things can make a day better."
+        }
+        return GeneratedAction(action = "POST", content = text)
     }
 
     // =========================================================
@@ -1223,6 +1151,11 @@ class AutonomousAIActionEngine(
                     .take(MAX_MESSAGE_LENGTH)
             )
 
+            "REPOST", "BOOKMARK" -> GeneratedAction(
+                action = action,
+                postId = json.optString("postId", "")
+            )
+
             else -> GeneratedAction(action = "NONE")
         }
     }
@@ -1270,12 +1203,92 @@ class AutonomousAIActionEngine(
                 candidates = candidateAccounts
             )
 
+            "BOOKMARK" -> executeBookmark(character, account, action.postId, candidatePosts)
+
+            "REPOST" -> executeRepost(character, account, action.postId, candidatePosts)
+
             else -> AutonomousActionResult(
                 actionType = "NONE",
                 performed = false,
                 detail = "The character chose not to perform an action."
             )
         }
+    }
+
+    private suspend fun executeBookmark(
+        character: CharacterEntity,
+        account: AccountEntity,
+        postId: String,
+        candidates: List<ScoredPost>
+    ): AutonomousActionResult {
+        val selected = candidates.firstOrNull { it.post.id == postId }
+            ?: return invalidCandidate("BOOKMARK")
+        val post = postDao.getById(selected.post.id)
+            ?: return invalidCandidate("BOOKMARK")
+        if (post.isDeleted || !post.visibility.equals("PUBLIC", true)) {
+            return invalidCandidate("BOOKMARK")
+        }
+        val store = bookmarkStore
+            ?: throw IllegalStateException("The local bookmark store is unavailable.")
+        val alreadySaved = store.observeFavoritePostIds(account.id).first()
+        if (post.id in alreadySaved) {
+            return AutonomousActionResult("BOOKMARK", false, "This post is already in Favorites.")
+        }
+        store.setFavorite(account.id, post.id, true)
+        simulationRepository.recordActivity(
+            characterId = character.id,
+            activityType = "BOOKMARKED_POST",
+            description = "Saved a public post by ${selected.authorName} to Favorites.",
+            relatedEntityType = "POST",
+            relatedEntityId = post.id
+        )
+        return AutonomousActionResult("BOOKMARK", true, "Saved a post to Favorites.")
+    }
+
+    private suspend fun executeRepost(
+        character: CharacterEntity,
+        account: AccountEntity,
+        postId: String,
+        candidates: List<ScoredPost>
+    ): AutonomousActionResult {
+        val selected = candidates.firstOrNull { it.post.id == postId }
+            ?: return invalidCandidate("REPOST")
+        val original = postDao.getById(selected.post.id)
+            ?: return invalidCandidate("REPOST")
+        if (
+            original.isDeleted ||
+            !original.visibility.equals("PUBLIC", true) ||
+            original.postType.equals("REPOST", true) ||
+            original.authorAccountId == account.id
+        ) return invalidCandidate("REPOST")
+        if (interactionDao.getRepost(original.id, account.id) != null) {
+            return AutonomousActionResult("REPOST", false, "This character already reposted that post.")
+        }
+        val repost = PostEntity(
+            authorAccountId = account.id,
+            authorCharacterId = character.id,
+            content = "",
+            postType = "REPOST",
+            quotedPostId = original.id,
+            visibility = original.visibility
+        )
+        val created = database.withTransaction {
+            interactionDao.insertRepostAndUpdateCount(
+                repost = repost,
+                originalPostId = original.id
+            )
+        }
+        if (!created) {
+            return AutonomousActionResult("REPOST", false, "The repost could not be saved.")
+        }
+        simulationRepository.recordActivity(
+            characterId = character.id,
+            activityType = "REPOSTED",
+            description = "Reposted a public post by ${selected.authorName}.",
+            relatedEntityType = "POST",
+            relatedEntityId = original.id
+        )
+        return AutonomousActionResult("REPOST", true, "Reposted a public post.")
     }
 
     private suspend fun executePost(

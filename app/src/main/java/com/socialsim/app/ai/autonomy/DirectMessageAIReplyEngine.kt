@@ -26,11 +26,11 @@ class DirectMessageAIReplyEngine(
 ) {
 
     companion object {
-        private const val MAX_RECENT_MESSAGES = 8
-        private const val MAX_GENERATION_TOKENS = 96
-        private const val MODEL_CONTEXT_SIZE = 2048
-        private const val GENERATION_TIMEOUT_MILLIS = 55_000L
-        private const val MAX_REPLY_LENGTH = 2000
+        private const val MAX_RECENT_MESSAGES = 4
+        private const val MAX_GENERATION_TOKENS = 80
+        private const val MODEL_CONTEXT_SIZE = 1536
+        private const val GENERATION_TIMEOUT_MILLIS = 30_000L
+        private const val MAX_REPLY_LENGTH = 900
 
         /*
          * Internal REACTION records use this marker to remember
@@ -483,9 +483,12 @@ class DirectMessageAIReplyEngine(
             // Typing indicator storage must never block message generation.
         }
 
-        typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Loading the assigned local model and generating a reply...")
-
         val generated = try {
+            typingStore.setStatus(
+                candidate.conversationId,
+                candidate.aiAccountId,
+                "Loading the assigned local model and generating a short reply..."
+            )
 
             /*
              * DM generation bypasses this swapper instance's normal FIFO
@@ -507,7 +510,7 @@ class DirectMessageAIReplyEngine(
                 ).getOrThrow()
             }
             if (result == null) {
-                typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Reply generation timed out after 55 seconds. The native model call may still be finishing.")
+                typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Reply generation exceeded 30 seconds. The native model call may still be finishing.")
                 return false
             }
             result

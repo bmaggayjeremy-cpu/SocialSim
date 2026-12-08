@@ -40,7 +40,7 @@ class DirectMessageTypingStore(context: Context) {
          * A typing entry expires if a worker is interrupted before
          * it can clear the entry in its finally block.
          */
-        private const val TYPING_EXPIRATION_MILLIS = 60_000L
+        private const val TYPING_EXPIRATION_MILLIS = 35_000L
         private const val STATUS_EXPIRATION_MILLIS = 5 * 60_000L
     }
 

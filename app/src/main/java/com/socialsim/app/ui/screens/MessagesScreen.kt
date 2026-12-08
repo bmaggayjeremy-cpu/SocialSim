@@ -449,7 +449,7 @@ private fun DirectMessagesContent(
 
     LaunchedEffect(recipientIsTyping, selectedConversationId, otherAccount?.id) {
         if (recipientIsTyping) {
-            delay(61_000L)
+            delay(36_000L)
             typingStore.cleanExpiredEntries()
         }
     }
@@ -1119,7 +1119,16 @@ private fun DirectMessagesContent(
                     )
                     Text(
                         text = if (recipientIsTyping) "Typing..." else recipientReplyStatus.orEmpty(),
-                        color = if (recipientIsTyping) MessagesAccentBlue else MessagesSecondaryText,
+                        color = when {
+                            recipientIsTyping -> MessagesAccentBlue
+                            recipientReplyStatus.orEmpty().contains("failed", ignoreCase = true) ||
+                                recipientReplyStatus.orEmpty().contains("error", ignoreCase = true) ||
+                                recipientReplyStatus.orEmpty().contains("timed out", ignoreCase = true) ||
+                                recipientReplyStatus.orEmpty().contains("could not", ignoreCase = true) ||
+                                recipientReplyStatus.orEmpty().contains("taking longer", ignoreCase = true) ->
+                                MaterialTheme.colorScheme.error
+                            else -> MessagesSecondaryText
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium
                     )

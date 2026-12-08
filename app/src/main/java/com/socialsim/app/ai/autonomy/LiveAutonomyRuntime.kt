@@ -14,6 +14,7 @@ import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
+import com.socialsim.app.data.repository.PostBookmarkStore
 import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.CancellationException
@@ -23,14 +24,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
@@ -48,6 +51,13 @@ import kotlin.random.Random
  * discarded when a cycle is already running.
  */
 object LiveAutonomyRuntime {
+
+    private val _status = MutableStateFlow("Waiting for Global Autonomy to start.")
+    val status: StateFlow<String> = _status
+
+    private fun updateStatus(message: String) {
+        _status.value = message.take(320)
+    }
 
     private var applicationContext: Context? = null
     private var activeSession: RuntimeSession? = null
@@ -196,7 +206,8 @@ object LiveAutonomyRuntime {
             AutonomousAIActionEngine(
                 database = database,
                 modelSwapper = modelSwapper,
-                relationshipMetricsStore = relationshipMetricsStore
+                relationshipMetricsStore = relationshipMetricsStore,
+                bookmarkStore = PostBookmarkStore(appContext)
             )
 
         private val dmReplyEngine =
@@ -230,9 +241,6 @@ object LiveAutonomyRuntime {
         private val pendingImmediateCycle =
             AtomicBoolean(false)
 
-        // Number of ordinary social actions requested by an OFF -> ON transition.
-        private val pendingActivationBurst = AtomicInteger(0)
-
         private val pendingMediaPostReaction =
             AtomicBoolean(false)
 
@@ -250,6 +258,7 @@ object LiveAutonomyRuntime {
 
         private var settingsJob: Job? = null
         private var loopJob: Job? = null
+        private var nextCharacterIndex = 0
 
         fun start() {
             /*
@@ -261,11 +270,10 @@ object LiveAutonomyRuntime {
 
                 settingsStore.settings.collect { settings ->
                     if (settings.isEnabled && previousEnabled != true) {
-                        // A fresh activation starts with two or three feed actions.
-                        pendingActivationBurst.set(Random.nextInt(2, 4))
+                        updateStatus("Global Autonomy enabled — starting an immediate character-by-character cycle.")
                         refreshRequests.trySend(Unit)
                     } else if (!settings.isEnabled) {
-                        pendingActivationBurst.set(0)
+                        updateStatus("Global Autonomy is turned off.")
                     }
 
                     previousEnabled = settings.isEnabled
@@ -470,14 +478,12 @@ object LiveAutonomyRuntime {
 
                 } catch (exception: CancellationException) {
                     throw exception
-                } catch (_: Exception) {
-                    // A failed trigger must not crash the Messages screen.
+                } catch (exception: Exception) {
+                    val message = "DM request failed: ${exception.message ?: exception.javaClass.simpleName}"
+                    updateStatus(message)
                     try {
-                        typingStore.setTyping(
-                            conversationId = conversationId,
-                            accountId = aiAccountId,
-                            isTyping = false
-                        )
+                        typingStore.setStatus(conversationId, aiAccountId, message)
+                        typingStore.setTyping(conversationId, aiAccountId, false)
                     } catch (_: Exception) {
                         // Expiring typing entries are a final safeguard.
                     }
@@ -532,11 +538,8 @@ object LiveAutonomyRuntime {
                 }
 
                 scope.launch {
-                    typingStore.setTyping(
-                        conversationId = trigger.conversationId,
-                        accountId = trigger.aiAccountId,
-                        isTyping = false
-                    )
+                    typingStore.setStatus(trigger.conversationId, trigger.aiAccountId, "DM request could not be queued.")
+                    typingStore.setTyping(trigger.conversationId, trigger.aiAccountId, false)
                 }
             }
         }
@@ -554,6 +557,15 @@ object LiveAutonomyRuntime {
             trigger: DmTrigger
         ) {
             var restoreAwayUntil: Long? = null
+            val typingWatchdog = scope.launch {
+                delay(35_000L)
+                typingStore.setTyping(trigger.conversationId, trigger.aiAccountId, false)
+                typingStore.setStatus(
+                    trigger.conversationId,
+                    trigger.aiAccountId,
+                    "Reply is taking longer than 35 seconds. The typing indicator was cleared; the phone's native model call may still be finishing."
+                )
+            }
 
             try {
                 if (!settingsStore.settings.first().isEnabled) {
@@ -673,6 +685,7 @@ object LiveAutonomyRuntime {
                     // Diagnostics must never kill the reply actor.
                 }
             } finally {
+                typingWatchdog.cancel()
                 try {
                     typingStore.setTyping(
                         conversationId = trigger.conversationId,
@@ -762,10 +775,13 @@ object LiveAutonomyRuntime {
                     }
 
                     if (eligible.isEmpty()) {
+                        updateStatus("No eligible AI characters are currently Active with autonomy and a ready assigned model.")
                         pendingImmediateCycle.set(false)
                         pendingMediaPostReaction.set(false)
                         return@withLock
                     }
+
+                    updateStatus("Checking ${eligible.size} eligible AI character(s)...")
 
                     /*
                      * Process pending human DMs before ordinary actions.
@@ -862,41 +878,31 @@ object LiveAutonomyRuntime {
                     }
 
                     /*
-                     * A Global Autonomy activation consumes its queued
-                     * two-or-three-action burst in this first foreground pass.
-                     * Normal refreshes continue to perform one social action.
+                     * Every eligible character receives one turn in this
+                     * cycle. Rotating the first character prevents the same
+                     * account from always being first when a cycle is interrupted.
                      */
-                    val actionCount =
-                        pendingActivationBurst.getAndSet(0).takeIf { it > 0 } ?: 1
-
-                    val actedCharacters = linkedMapOf<String, CharacterEntity>()
-
-                    repeat(actionCount) {
-                        if (!settingsStore.settings.first().isEnabled) {
-                            return@withLock
+                    val orderedEligible = if (eligible.size <= 1) {
+                        eligible
+                    } else {
+                        val offset = nextCharacterIndex % eligible.size
+                        (eligible.drop(offset) + eligible.take(offset)).also {
+                            nextCharacterIndex = (offset + 1) % eligible.size
                         }
-                        if (hasPendingDmWork()) {
-                            return@withLock
-                        }
+                    }
 
-                        val character = chooseCharacter(eligible)
-                            ?: return@repeat
+                    for (character in orderedEligible) {
+                        if (!settingsStore.settings.first().isEnabled) return@withLock
+                        if (hasPendingDmWork()) return@withLock
 
-                        val latestCharacter =
-                            database.characterDao().getById(character.id)
-
+                        val latestCharacter = database.characterDao().getById(character.id)
                         if (
                             latestCharacter == null ||
                             !latestCharacter.isActive ||
                             latestCharacter.isPaused ||
-                            !settingsStore.characterAutonomyEnabled(character.id).first()
-                        ) {
-                            return@repeat
-                        }
-
-                        if (presenceStore.refreshPresence(character.id) == CharacterPresence.OFFLINE) {
-                            return@repeat
-                        }
+                            !settingsStore.characterAutonomyEnabled(character.id).first() ||
+                            presenceStore.refreshPresence(character.id) == CharacterPresence.OFFLINE
+                        ) continue
 
                         val latestReadiness = AIModelReadiness.inspectCharacter(
                             context = appContext,
@@ -904,22 +910,23 @@ object LiveAutonomyRuntime {
                             character = latestCharacter
                         )
                         if (latestReadiness !is AIModelReadiness.Ready) {
-                            return@repeat
+                            updateStatus("${character.displayName}: assigned social model is not ready.")
+                            continue
                         }
 
-                        if (!settingsStore.settings.first().isEnabled || hasPendingDmWork()) {
-                            return@withLock
+                        val actionResult = try {
+                            actionEngine.performOneAction(character.id).getOrElse { throw it }
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (exception: Exception) {
+                            updateStatus("${character.displayName}: action failed — ${exception.message ?: exception.javaClass.simpleName}")
+                            continue
                         }
 
-                        val actionResult =
-                            actionEngine.performOneAction(character.id).getOrNull()
-
-                        if (actionResult?.performed == true) {
+                        if (actionResult.performed) {
                             actedCharacters[character.id] = character
-                            if (
-                                actionResult.actionType == "POST" ||
-                                actionResult.actionType == "COMMENT"
-                            ) {
+                            updateStatus("${character.displayName}: ${actionResult.actionType} completed — ${actionResult.detail}")
+                            if (actionResult.actionType in setOf("POST", "COMMENT", "REPOST")) {
                                 try {
                                     SocialNotificationManager.notifyCharacterActivity(
                                         characterName = character.displayName,
@@ -931,47 +938,26 @@ object LiveAutonomyRuntime {
                                     // Notifications are supplementary to the feed action.
                                 }
                             }
+                        } else {
+                            updateStatus("${character.displayName}: ${actionResult.detail}")
                         }
                     }
 
                     /*
-                     * Preserve DM priority after the action burst. Presence
-                     * changes only after all burst actions, allowing a burst
-                     * even when only one character is eligible.
+                     * Reply to any newly pending messages for characters
+                     * that completed a social action, then mark them Away.
                      */
                     for (character in actedCharacters.values) {
                         if (hasPendingDmWork() || !settingsStore.settings.first().isEnabled) {
                             return@withLock
                         }
-
-                        replyPendingMessages(character.id)
-
-                        if (
-                            !hasPendingDmWork() &&
-                            settingsStore.settings.first().isEnabled &&
-                            Random.nextInt(100) < 20
-                        ) {
-                            try {
-                                val reposted = repostEngine.tryRepost(character.id)
-                                if (reposted) {
-                                    try {
-                                        SocialNotificationManager.notifyCharacterActivity(
-                                            characterName = character.displayName,
-                                            activityType = "REPOST",
-                                            detail = "Reposted a public post.",
-                                            notificationKey = "${character.id}_repost_${System.currentTimeMillis()}"
-                                        )
-                                    } catch (_: Exception) {
-                                        // Ignore notification failures.
-                                    }
-                                }
-                            } catch (exception: CancellationException) {
-                                throw exception
-                            } catch (_: Exception) {
-                                // A repost failure does not invalidate other actions.
-                            }
+                        try {
+                            replyPendingMessages(character.id)
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (exception: Exception) {
+                            updateStatus("${character.displayName}: DM check failed — ${exception.message ?: exception.javaClass.simpleName}")
                         }
-
                         try {
                             presenceStore.setAwayUntil(
                                 characterId = character.id,
@@ -986,8 +972,8 @@ object LiveAutonomyRuntime {
 
                 } catch (exception: CancellationException) {
                     throw exception
-                } catch (_: Exception) {
-                    // One failed cycle must not stop the foreground loop.
+                } catch (exception: Exception) {
+                    updateStatus("Autonomy cycle failed: ${exception.message ?: exception.javaClass.simpleName}")
                 }
             }
         }
