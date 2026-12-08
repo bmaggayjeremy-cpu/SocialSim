@@ -279,8 +279,13 @@ class AutonomousAIActionEngine(
             ).getOrThrow()
 
             val parsed = parseAction(generated)
+            val generatedContent = if (parsed.action == selectedAction.action) {
+                parsed.content
+            } else {
+                ""
+            }
             val cleanedContent = cleanGeneratedSocialText(
-                parsed.content,
+                generatedContent,
                 if (selectedAction.action == "POST") MAX_POST_LENGTH else MAX_COMMENT_LENGTH
             )
             if (cleanedContent.isBlank()) {
