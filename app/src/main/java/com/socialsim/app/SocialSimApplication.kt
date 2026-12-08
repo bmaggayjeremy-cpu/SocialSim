@@ -3,6 +3,7 @@ package com.socialsim.app
 import android.app.Application
 import com.socialsim.app.ai.autonomy.AutonomyScheduler
 import com.socialsim.app.ai.autonomy.LiveAutonomyRuntime
+import com.socialsim.app.ai.runtime.LlamaRuntimeStatusHub
 import com.socialsim.app.ai.presence.CharacterPresenceScheduler
 import com.socialsim.app.notifications.SocialNotificationManager
 
@@ -17,6 +18,9 @@ class SocialSimApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+
+        // Discard process-local runtime display state before schedulers start.
+        LlamaRuntimeStatusHub.resetForApplicationStart()
 
         // Initialize notification channels.
         SocialNotificationManager.initialize(
