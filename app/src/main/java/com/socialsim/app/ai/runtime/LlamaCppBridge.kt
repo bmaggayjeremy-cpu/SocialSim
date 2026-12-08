@@ -1,5 +1,6 @@
 package com.socialsim.app.ai.runtime
 
+import android.os.Looper
 import org.json.JSONObject
 
 data class LlamaNativeGenerationResult(
@@ -13,8 +14,15 @@ object LlamaCppBridge {
     @Volatile private var libraryLoaded = false
     @Volatile private var loadingAttempted = false
 
+    private fun requireWorkerThread() {
+        check(Looper.myLooper() != Looper.getMainLooper()) {
+            "Native llama.cpp operations must run off the Main thread."
+        }
+    }
+
     @Synchronized
     fun initialize(): Result<Unit> {
+        requireWorkerThread()
         if (libraryLoaded) return Result.success(Unit)
         if (loadingAttempted) return Result.failure(IllegalStateException("Native library loading previously failed."))
         loadingAttempted = true
@@ -47,6 +55,7 @@ object LlamaCppBridge {
     }
 
     fun loadModel(absoluteModelPath: String, contextSize: Int, threadCount: Int): Long {
+        requireWorkerThread()
         check(libraryLoaded) { "Native AI library is not initialized." }
         require(absoluteModelPath.isNotBlank()) { "Model path cannot be empty." }
         require(contextSize > 0) { "Context size must be positive." }
@@ -59,6 +68,7 @@ object LlamaCppBridge {
     }
 
     fun generate(modelHandle: Long, prompt: String, maxTokens: Int): LlamaNativeGenerationResult {
+        requireWorkerThread()
         check(libraryLoaded) { "Native AI library is not initialized." }
         require(modelHandle != 0L) { "Invalid model handle." }
         require(prompt.isNotBlank()) { "Prompt cannot be empty." }
@@ -85,6 +95,7 @@ object LlamaCppBridge {
     }
 
     fun unloadModel(modelHandle: Long) {
+        requireWorkerThread()
         check(libraryLoaded) { "Native AI library is not initialized." }
         require(modelHandle != 0L) { "Invalid model handle." }
         nativeUnloadModel(modelHandle)
