@@ -131,7 +131,10 @@ fun ManageScreen(
     val runtimeStatus by LlamaRuntimeStatusHub.status.collectAsState()
     val localDreamStatus by localDream.status.collectAsState()
 
-    var selectedLocker by rememberSaveable {
+    // Locker navigation is intentionally process-local. After a force
+    // reset/relaunch, start at Manage home instead of immediately
+    // re-running a model-generation probe that may have hung.
+    var selectedLocker by remember {
         mutableStateOf<String?>(null)
     }
 
