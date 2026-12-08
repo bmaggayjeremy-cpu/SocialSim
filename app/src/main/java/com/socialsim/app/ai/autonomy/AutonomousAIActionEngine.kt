@@ -25,6 +25,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.min
+import kotlin.random.Random
 
 class AutonomousAIActionEngine(
     private val database: AppDatabase,
@@ -227,6 +228,11 @@ class AutonomousAIActionEngine(
                 relationships = relationshipSignals
             )
 
+        // Preserve priority human replies, otherwise give each character a 30% chance
+        // to create a fresh persona-based timeline post during this autonomy cycle.
+        val shouldCreatePost = candidatePosts.none { it.isPriorityHumanReply } &&
+            Random.nextInt(100) < 30
+
         // Keep social-action prefill mobile-safe: at most 300 characters.
         val selectedPost = candidatePosts.firstOrNull()
         val finalPrompt = buildString {
@@ -240,6 +246,8 @@ class AutonomousAIActionEngine(
             }
             if (selectedPost != null && selectedPost.isPriorityHumanReply) {
                 append("This is a recent human reply to your own post. Acknowledge it naturally; choose COMMENT to reply or LIKE to acknowledge. ")
+            } else if (shouldCreatePost) {
+                append("For this cycle, create a NEW public timeline post based on your own persona. Choose POST. ")
             } else {
                 append("Pick POST/LIKE/COMMENT/REPOST/BOOKMARK. ")
             }
@@ -255,10 +263,19 @@ class AutonomousAIActionEngine(
             ).getOrThrow()
 
         val parsedAction = parseAction(generated)
-        val action = if (parsedAction.action == "NONE") {
-            fallbackAction(character, account, candidatePosts)
-        } else {
-            parsedAction
+        val action = when {
+            shouldCreatePost -> {
+                if (parsedAction.action == "POST" && parsedAction.content.isNotBlank()) {
+                    parsedAction
+                } else {
+                    GeneratedAction(
+                        action = "POST",
+                        content = buildFallbackPostContent(character)
+                    )
+                }
+            }
+            parsedAction.action == "NONE" -> fallbackAction(character, account, candidatePosts)
+            else -> parsedAction
         }
 
         return executeAction(
@@ -1147,12 +1164,20 @@ class AutonomousAIActionEngine(
             .firstOrNull { it.isNotBlank() }
             ?.trim()
             ?.take(48)
-        val text = if (!topic.isNullOrBlank()) {
+        return GeneratedAction(action = "POST", content = buildFallbackPostContent(character))
+    }
+
+    private fun buildFallbackPostContent(character: CharacterEntity): String {
+        val topic = character.likes
+            .split(',', ';', '\n')
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.take(48)
+        return if (!topic.isNullOrBlank()) {
             "I've been thinking about $topic lately. Anyone else into it?"
         } else {
             "A small thought for today: the little things can make a day better."
         }
-        return GeneratedAction(action = "POST", content = text)
     }
 
     // =========================================================
