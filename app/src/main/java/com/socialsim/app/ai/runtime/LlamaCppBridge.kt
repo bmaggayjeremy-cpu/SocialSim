@@ -54,7 +54,7 @@ object LlamaCppBridge {
         return nativeLoadModel(
             absoluteModelPath,
             contextSize.coerceIn(128, 2048),
-            threadCount.coerceIn(1, 4)
+            1
         )
     }
 
