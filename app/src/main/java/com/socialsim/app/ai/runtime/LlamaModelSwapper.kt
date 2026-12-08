@@ -48,7 +48,7 @@ class LlamaModelSwapper(
 
         private const val MODEL_RAM_MULTIPLIER = 1.15
         private const val DEFAULT_CONTEXT_SIZE = 2048
-        private const val MAX_DEFAULT_THREADS = 4
+        private const val MAX_DEFAULT_THREADS = 2
 
         /*
          * Every LlamaModelSwapper instance in this app process
@@ -236,7 +236,16 @@ class LlamaModelSwapper(
      */
     suspend fun activeModelRoleOrDefault(): ModelRole {
         return withNativeModelLock(LlamaGenerationPriority.NORMAL) {
-            activeModelRole ?: ModelRole.MAJOR_SOCIAL
+            activeModelRole ?: run {
+                val assignedRoles = assignmentStore.assignments.first()
+                when {
+                    assignedRoles.containsKey(ModelRole.MAJOR_SOCIAL) -> ModelRole.MAJOR_SOCIAL
+                    assignedRoles.containsKey(ModelRole.NPC_SOCIAL) -> ModelRole.NPC_SOCIAL
+                    else -> throw IllegalStateException(
+                        "Assign a Major Character Social AI or NPC Social AI GGUF model before testing generation."
+                    )
+                }
+            }
         }
     }
 
@@ -834,9 +843,7 @@ class LlamaModelSwapper(
     }
 
     private fun defaultThreadCount(): Int {
-
-        return (
-            Runtime.getRuntime().availableProcessors() - 1
-        ).coerceIn(1, MAX_DEFAULT_THREADS)
+        // Two CPU workers avoid oversubscribing Android big.LITTLE clusters.
+        return MAX_DEFAULT_THREADS
     }
 }

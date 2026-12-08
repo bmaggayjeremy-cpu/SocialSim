@@ -21,7 +21,7 @@ constexpr int64_t GENERATION_TIMEOUT_MS = 90000;
 constexpr uint32_t MAX_CONTEXT_SIZE = 2048;
 constexpr uint32_t MAX_LOGICAL_BATCH = 512;
 constexpr uint32_t MAX_PHYSICAL_BATCH = 256;
-constexpr int32_t MAX_NATIVE_THREADS = 4;
+constexpr int32_t MAX_NATIVE_THREADS = 2;
 
 enum class Stage { TOKENIZING, PROMPT_DECODE, SAMPLING, TOKEN_LOOP, TIMED_OUT, COMPLETE, ERROR };
 const char* stageName(Stage s) {
@@ -162,6 +162,39 @@ jstring resultJson(JNIEnv* env, bool ok, bool timeout, const char* stage,
         "\",\"message\":\"" + escapeJson(message) +
         "\",\"output\":\"" + escapeJson(output) + "\"}");
 }
+
+// Explicitly populate batch positions, sequence IDs, and logits.
+struct ScopedLlamaBatch {
+    llama_batch batch;
+    explicit ScopedLlamaBatch(int32_t capacity) : batch(llama_batch_init(capacity, 0, 1)) {}
+    ~ScopedLlamaBatch() { llama_batch_free(batch); }
+    bool valid(int32_t capacity) const {
+        if (!batch.token || !batch.pos || !batch.n_seq_id || !batch.seq_id || !batch.logits) return false;
+        for (int32_t i = 0; i < capacity; ++i) if (!batch.seq_id[i]) return false;
+        return true;
+    }
+};
+
+int32_t decodeTokenBatch(llama_context* context, const llama_token* tokens,
+                         int32_t tokenCount, llama_pos firstPosition,
+                         bool outputFinalLogits) {
+    if (!context || !tokens || tokenCount <= 0) return -1;
+    ScopedLlamaBatch ownedBatch(tokenCount);
+    if (!ownedBatch.valid(tokenCount)) {
+        LOG_ERROR("Could not allocate llama_batch metadata.");
+        return -1;
+    }
+    llama_batch& batch = ownedBatch.batch;
+    batch.n_tokens = tokenCount;
+    for (int32_t i = 0; i < tokenCount; ++i) {
+        batch.token[i] = tokens[i];
+        batch.pos[i] = firstPosition + i;
+        batch.n_seq_id[i] = 1;
+        batch.seq_id[i][0] = 0;
+        batch.logits[i] = (outputFinalLogits && i == tokenCount - 1) ? 1 : 0;
+    }
+    return llama_decode(context, batch);
+}
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -191,14 +224,13 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         if (!state->vocab) { LOG_ERROR("Model vocabulary is unavailable."); return 0; }
 
         progress.publish("INIT_CONTEXT n_ctx=" + std::to_string(std::min<uint32_t>(static_cast<uint32_t>(contextSize), MAX_CONTEXT_SIZE)));
+        // Standard llama.cpp CPU defaults; no flash-attention or KV quantization overrides.
         llama_context_params cp = llama_context_default_params();
         cp.n_ctx = std::min<uint32_t>(static_cast<uint32_t>(contextSize), MAX_CONTEXT_SIZE);
         cp.n_batch = std::min(cp.n_ctx, MAX_LOGICAL_BATCH);
         cp.n_ubatch = std::min(cp.n_batch, MAX_PHYSICAL_BATCH);
         cp.n_threads = std::max(1, std::min(MAX_NATIVE_THREADS, static_cast<int32_t>(threadCount)));
         cp.n_threads_batch = cp.n_threads;
-        cp.abort_callback = nullptr;
-        cp.abort_callback_data = nullptr;
         if (!cp.n_ctx || !cp.n_batch || !cp.n_ubatch ||
             cp.n_ubatch > cp.n_batch || cp.n_batch > cp.n_ctx ||
             cp.n_threads <= 0 || cp.n_threads_batch <= 0) {
@@ -299,11 +331,12 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
                 " tokens=" + std::to_string(tokenOffset + chunkTokens) +
                 "/" + std::to_string(count)
             );
-            llama_batch promptBatch = llama_batch_get_one(
-                tokens.data() + tokenOffset,
-                chunkTokens
+            // Only the final token of the complete prompt requests logits.
+            const bool outputFinalPromptLogits = chunkIndex == chunkCount - 1;
+            const int32_t promptStatus = decodeTokenBatch(
+                state->context, tokens.data() + tokenOffset, chunkTokens,
+                static_cast<llama_pos>(tokenOffset), outputFinalPromptLogits
             );
-            const int32_t promptStatus = llama_decode(state->context, promptBatch);
             if (promptStatus != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
                 if (expired()) return fail("Prompt decode exceeded the 90-second native deadline.", true);
@@ -334,8 +367,11 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             if (i + 1 >= limit) break;
             if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
             stage = Stage::TOKEN_LOOP;
-            llama_batch next = llama_batch_get_one(const_cast<llama_token*>(&token), 1);
-            const int32_t status = llama_decode(state->context, next);
+            // Each generated token produces logits for the next sample.
+            const int32_t status = decodeTokenBatch(
+                state->context, &token, 1,
+                static_cast<llama_pos>(count + i), true
+            );
             if (status != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
                 if (expired()) return fail("Token decode exceeded the 90-second native deadline.", true);
