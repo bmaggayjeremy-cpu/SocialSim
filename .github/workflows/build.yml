@@ -66,4 +66,5 @@ jobs:
         if: success()
         with:
           name: SocialSim-debug-apk
+          retention-days: 3
           path: app/build/outputs/apk/debug/*.apk
