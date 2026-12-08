@@ -4,6 +4,7 @@ package com.socialsim.app.ai.runtime
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +28,8 @@ class LocalDreamBridge {
         private const val PRIMARY_BASE_URL =
             "http://127.0.0.1:8081"
 
-        private const val FALLBACK_BASE_URL =
-            "http://localhost:8081"
-
-        private const val CONNECT_TIMEOUT = 5000
-        private const val HEALTH_READ_TIMEOUT = 5000
+        private const val CONNECT_TIMEOUT = 8000
+        private const val HEALTH_READ_TIMEOUT = 10000
         private const val GENERATION_READ_TIMEOUT = 0
 
         private const val HEALTH_PROMPT =
@@ -47,120 +45,95 @@ class LocalDreamBridge {
         mutableStatus.asStateFlow()
 
     /**
-     * Checks Local Dream using POST /tokenize.
-     *
-     * A successful HTTP response is sufficient to establish
-     * that the Local Dream backend is reachable. The response
-     * body is deliberately not validated because Local Dream
-     * versions may return different token-information formats.
+     * Checks the Local Dream backend without starting tokenization or image generation.
+     * Current versions expose GET /health; older builds fall back to POST /tokenize.
      */
     suspend fun checkHealth(): Boolean =
         healthCheckMutex.withLock {
             withContext(Dispatchers.IO) {
+                val checks = listOf("GET" to "/health", "POST" to "/tokenize")
+                val errors = mutableListOf<String>()
 
-            val baseUrls = listOf(
-                PRIMARY_BASE_URL,
-                FALLBACK_BASE_URL
-            )
-
-            val errors = mutableListOf<String>()
-
-            for (baseUrl in baseUrls) {
-
-                var connection: HttpURLConnection? = null
-
-                try {
-                    connection =
-                        (URL("$baseUrl/tokenize").openConnection()
+                for ((method, path) in checks) {
+                    var connection: HttpURLConnection? = null
+                    try {
+                        connection = (URL("$PRIMARY_BASE_URL$path").openConnection()
                             as HttpURLConnection)
-
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = CONNECT_TIMEOUT
-                    connection.readTimeout = HEALTH_READ_TIMEOUT
-                    connection.doOutput = true
-                    connection.doInput = true
-                    connection.useCaches = false
-                    connection.instanceFollowRedirects = true
-
-                    connection.setRequestProperty(
-                        "Content-Type",
-                        "application/json; charset=utf-8"
-                    )
-
-                    connection.setRequestProperty(
-                        "Accept",
-                        "application/json, text/plain, */*"
-                    )
-
-                    val body = JSONObject()
-                        .put("prompt", HEALTH_PROMPT)
-                        .toString()
-                        .toByteArray(Charsets.UTF_8)
-
-                    connection.outputStream.use { output ->
-                        output.write(body)
-                        output.flush()
-                    }
-
-                    val responseCode = connection.responseCode
-
-                    if (responseCode in 200..299) {
-                        mutableStatus.value = LocalDreamStatus(
-                            isReady = true,
-                            message =
-                                "Connected / Ready — Local Dream responded successfully. " +
-                                    "Backend: $baseUrl"
+                        connection.requestMethod = method
+                        connection.connectTimeout = CONNECT_TIMEOUT
+                        connection.readTimeout = HEALTH_READ_TIMEOUT
+                        connection.doInput = true
+                        connection.useCaches = false
+                        connection.instanceFollowRedirects = false
+                        connection.setRequestProperty(
+                            "Accept",
+                            "application/json, text/plain, */*"
                         )
 
-                        return@withContext true
-                    }
+                        if (method == "POST") {
+                            connection.doOutput = true
+                            connection.setRequestProperty(
+                                "Content-Type",
+                                "application/json; charset=utf-8"
+                            )
+                            val body = JSONObject()
+                                .put("prompt", HEALTH_PROMPT)
+                                .toString()
+                                .toByteArray(Charsets.UTF_8)
+                            connection.outputStream.use { output ->
+                                output.write(body)
+                                output.flush()
+                            }
+                        }
 
-                    val responseText =
-                        connection.errorStream
+                        val responseCode = connection.responseCode
+                        if (responseCode in 200..299) {
+                            mutableStatus.value = LocalDreamStatus(
+                                isReady = true,
+                                message = "Connected / Ready — Local Dream backend responded to $method $path."
+                            )
+                            return@withContext true
+                        }
+
+                        val responseText = connection.errorStream
                             ?.bufferedReader()
                             ?.use { it.readText() }
                             .orEmpty()
-
-                    throw IllegalStateException(
-                        "HTTP $responseCode from $baseUrl/tokenize" +
-                            if (responseText.isNotBlank()) {
-                                ": ${responseText.take(300)}"
-                            } else {
-                                ""
-                            }
-                    )
-
-                } catch (exception: Exception) {
-
-                    val reason = exception.message
-                        ?: exception.javaClass.simpleName
-
-                    errors.add("$baseUrl: $reason")
-
-                } finally {
-                    connection?.disconnect()
-                }
-            }
-
-            mutableStatus.value = LocalDreamStatus(
-                isReady = false,
-                message = buildString {
-                    append("Local Dream connection failed.")
-
-                    if (errors.isNotEmpty()) {
-                        append("\n")
-                        append(errors.joinToString("\n"))
+                        errors.add(
+                            "$method $path returned HTTP $responseCode" +
+                                if (responseText.isNotBlank()) {
+                                    ": ${responseText.take(240)}"
+                                } else {
+                                    ""
+                                }
+                        )
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (exception: Exception) {
+                        errors.add(
+                            "$method $path: " +
+                                (exception.message ?: exception.javaClass.simpleName)
+                        )
+                    } finally {
+                        connection?.disconnect()
                     }
-
-                    append(
-                        "\n\nCheck that Local Dream is open, " +
-                            "a model is loaded, and its backend " +
-                            "is listening on port 8081."
-                    )
                 }
-            )
 
-            false
+                mutableStatus.value = LocalDreamStatus(
+                    isReady = false,
+                    message = buildString {
+                        append("Local Dream backend did not respond.")
+                        if (errors.isNotEmpty()) {
+                            append("\n")
+                            append(errors.joinToString("\n"))
+                        }
+                        append(
+                            "\n\nKeep Local Dream open with a model loaded, " +
+                                "and make sure its backend is listening on 127.0.0.1:8081."
+                        )
+                    }
+                )
+                false
             }
         }
 
@@ -290,11 +263,13 @@ class LocalDreamBridge {
 
             Result.success(bitmap)
 
+        } catch (exception: CancellationException) {
+            throw exception
         } catch (exception: Exception) {
 
             mutableStatus.value = LocalDreamStatus(
                 isReady = false,
-                message = "Image generation failed: " +
+                message = "Image generation failed: "
                     (exception.message ?: "Unknown error.")
             )
 
