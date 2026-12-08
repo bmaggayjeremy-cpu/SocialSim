@@ -27,7 +27,7 @@ class DirectMessageAIReplyEngine(
 
     companion object {
         private const val MAX_RECENT_MESSAGES = 1
-        private const val MAX_PROMPT_CHARACTERS = 300
+        private const val MAX_PROMPT_CHARACTERS = 520
         private const val MAX_GENERATION_TOKENS = 256
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val GENERATION_TIMEOUT_MILLIS = 100_000L
@@ -334,14 +334,18 @@ class DirectMessageAIReplyEngine(
 
         // One brief context message plus the incoming message keeps prefill tiny.
         val boundedPrompt = buildString {
-            append("You are ").append(latestCharacter.displayName.take(20)).append(". ")
-            append(latestCharacter.personality.take(30)).append(". ")
-            append("Reply to ").append(senderAccount.displayName.take(18)).append(": ")
-            append(candidate.message.content.take(90)).append(". ")
+            append("You are ").append(latestCharacter.displayName.take(24)).append(". ")
+            append("Text as this person, with this personality: ")
+                .append(latestCharacter.personality.take(90)).append(". ")
+            append("You are having an ordinary private text conversation with ")
+                .append(senderAccount.displayName.take(24)).append(". ")
+            append("Their message: ").append(candidate.message.content.take(130)).append(". ")
             conversationMessages.lastOrNull()?.let { previous ->
-                append("Before: ").append(previous.content.take(35)).append(". ")
+                append("Recent context: ").append(previous.content.take(65)).append(". ")
             }
-            append("Natural 1-2 sentence reply; no narration.")
+            append("Reply in 1-2 casual, natural sentences. Output only the message itself. ")
+            append("No asterisk actions, stage directions, narration, or signatures. ")
+            append("Never mention AI, bots, acting, roleplay, or being in character.")
         }.take(MAX_PROMPT_CHARACTERS)
 
         /*
@@ -662,6 +666,25 @@ class DirectMessageAIReplyEngine(
                 cleaned.length - 1
             ).trim()
         }
+
+        // Ordinary DMs are plain text messages, never roleplay narration.
+        cleaned = Regex("\\*[^*\\r\\n]{1,160}\\*")
+            .replace(cleaned, " ")
+            .replace("*", "")
+            .trim()
+
+        // Remove a standalone sign-off/signature from the final line.
+        val replyLines = cleaned.lines().toMutableList()
+        while (replyLines.isNotEmpty() && replyLines.last().isBlank()) {
+            replyLines.removeAt(replyLines.lastIndex)
+        }
+        val signatureLine = Regex(
+            """^\\s*[—–-]\\s*(?:[A-Z]\\.\\s*)?[A-Z][\\p{L}.'’ -]{0,32}\\s*$"""
+        )
+        if (replyLines.isNotEmpty() && signatureLine.matches(replyLines.last())) {
+            replyLines.removeAt(replyLines.lastIndex)
+        }
+        cleaned = replyLines.joinToString("\\n").trim()
 
         if (cleaned.isBlank()) {
             return null
