@@ -171,11 +171,13 @@ fun ManageScreen(
         mutableStateOf(false)
     }
 
-    val requiredRoles = listOf(
-        ModelRole.MAJOR_SOCIAL,
-        ModelRole.NPC_SOCIAL,
-        ModelRole.ROLEPLAY
-    )
+    val requiredRoles = remember {
+        listOf(
+            ModelRole.MAJOR_SOCIAL,
+            ModelRole.NPC_SOCIAL,
+            ModelRole.ROLEPLAY
+        )
+    }
 
     val allRequiredModelsReady = requiredRoles.all { role ->
         readinessResults[role] is AIModelReadiness.Ready
@@ -203,12 +205,18 @@ fun ManageScreen(
         validationResults = updatedResults
     }
 
-    LaunchedEffect(assignmentSnapshot, requiredRoles) {
+    LaunchedEffect(selectedLocker, assignmentSnapshot) {
+        // Do not load or generate with multi-gigabyte GGUF models during
+        // ordinary app startup or while the user is viewing another locker.
+        if (selectedLocker != LOCKER_AUTONOMY) return@LaunchedEffect
+
         val currentAssignments = assignmentSnapshot ?: return@LaunchedEffect
         val updatedReadiness = mutableMapOf<ModelRole, AIModelReadiness>()
+        readinessResults = emptyMap()
 
         for (role in requiredRoles) {
-            if (currentAssignments[role] == null) {
+            val assignment = currentAssignments[role]
+            if (assignment == null) {
                 updatedReadiness[role] = AIModelReadiness.NotConnected(
                     role = role,
                     reason = "No model is assigned to ${role.displayName}."
@@ -216,16 +224,15 @@ fun ManageScreen(
                 continue
             }
 
-            updatedReadiness[role] = AIModelReadiness.inspect(
+            updatedReadiness[role] = AIModelReadiness.inspectAssigned(
                 context = context.applicationContext,
-                assignmentStore = assignmentStore,
-                role = role
+                role = role,
+                assignment = assignment
             )
         }
 
-        // Publish only the results from the latest DataStore snapshot.
-        // LaunchedEffect cancellation prevents an older, slower probe from
-        // overwriting readiness for a newer assignment.
+        // Results are derived from the exact same snapshot used by the
+        // model cards. A changed snapshot cancels this effect and restarts it.
         readinessResults = updatedReadiness
     }
 
@@ -916,6 +923,10 @@ private fun AutonomyLocker(
     onRunManualCycle: () -> Unit,
     onBack: () -> Unit
 ) {
+    var showRuntimeResetConfirmation by rememberSaveable {
+        mutableStateOf(false)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1004,6 +1015,51 @@ private fun AutonomyLocker(
                     runtimeState == LlamaRuntimeState.LIBRARY_LOADING
                 ) {
                     CircularProgressIndicator()
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        showRuntimeResetConfirmation = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Force Reset Runtime")
+                }
+
+                if (showRuntimeResetConfirmation) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            showRuntimeResetConfirmation = false
+                        },
+                        title = {
+                            Text("Force Reset AI Runtime?")
+                        },
+                        text = {
+                            Text(
+                                "This closes SocialSim immediately to terminate a native model operation that cannot safely be interrupted. Your saved posts, messages, model assignments, and database remain on the device. Reopen SocialSim after it closes."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    android.os.Process.killProcess(
+                                        android.os.Process.myPid()
+                                    )
+                                }
+                            ) {
+                                Text("Close and Reset")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    showRuntimeResetConfirmation = false
+                                }
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
         }
