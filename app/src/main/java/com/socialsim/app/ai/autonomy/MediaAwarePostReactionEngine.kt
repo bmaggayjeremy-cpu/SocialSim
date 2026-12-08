@@ -8,6 +8,7 @@ import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.entity.MediaReferenceEntity
 import com.socialsim.app.data.entity.PostEntity
+import com.socialsim.app.data.repository.PostViewStore
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
@@ -26,7 +27,8 @@ import java.util.Locale
  */
 class MediaAwarePostReactionEngine(
     private val database: AppDatabase,
-    private val modelSwapper: LlamaModelSwapper
+    private val modelSwapper: LlamaModelSwapper,
+    private val postViewStore: PostViewStore
 ) {
 
     companion object {
@@ -192,6 +194,11 @@ class MediaAwarePostReactionEngine(
             return false
         }
 
+        // Reading captions and attachment metadata counts as an AI post view.
+        for (candidate in candidates) {
+            recordAutonomyPostView(candidate.post.id)
+        }
+
         val modelRole =
             if (character.isMajorCharacter) {
                 ModelRole.MAJOR_SOCIAL
@@ -306,7 +313,24 @@ class MediaAwarePostReactionEngine(
             }
         }
 
+        if (saved) {
+            recordAutonomyPostView(selectedCandidate.post.id)
+        }
         return saved
+    }
+
+    private suspend fun recordAutonomyPostView(postId: String) {
+        val post = postDao.getById(postId) ?: return
+        val interactionCount = (
+            post.likeCount.toLong() +
+                post.repostCount.toLong() +
+                post.replyCount.toLong()
+            ).coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0)
+        try {
+            postViewStore.recordAutonomyView(postId, interactionCount)
+        } catch (_: Exception) {
+            // View telemetry must never prevent a media reaction.
+        }
     }
 
     private fun buildReactionPrompt(
