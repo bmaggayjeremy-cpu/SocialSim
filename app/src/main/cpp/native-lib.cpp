@@ -183,7 +183,6 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeLoadModel(
         auto state = std::make_shared<ModelState>();
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = 0;
-        mp.use_mmap = llama_supports_mmap();
         mp.progress_callback = modelLoadProgress;
         mp.progress_callback_user_data = &progress;
         state->model = llama_model_load_from_file(path.c_str(), mp);
