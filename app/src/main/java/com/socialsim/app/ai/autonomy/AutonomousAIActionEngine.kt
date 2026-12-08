@@ -246,14 +246,14 @@ class AutonomousAIActionEngine(
                     append("Write one original, natural public timeline post in your own voice. ")
                     append("Vary phrasing; avoid generic templates, repeated openings, and engagement-bait endings. ")
                     append("Sound casual and specific to your personality. ")
-                    append("Return JSON: {\\"action\\":\\"POST\\",\\"content\\":\\"your post text\\"}. ")
+                    append("""Return JSON: {"action":"POST","content":"your post text"}. """)
                 } else {
                     append("Write a natural, relevant comment on this public post by ")
                         .append(selectedPost?.authorName?.take(30) ?: "another user")
                         .append(": ")
                         .append(selectedPost?.post?.content?.take(240) ?: "")
                         .append(". Keep it conversational and specific; do not restate the whole post. ")
-                    append("Return JSON: {\\"action\\":\\"COMMENT\\",\\"content\\":\\"your comment\\"}. ")
+                    append("""Return JSON: {"action":"COMMENT","content":"your comment"}. """)
                 }
                 append("Content must be only the actual post or comment: no labels, quotes, asterisk actions, ")
                 append("stage directions, or narration. Never mention being an AI, bot, actor, or in character.")
