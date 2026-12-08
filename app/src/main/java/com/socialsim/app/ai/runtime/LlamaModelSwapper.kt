@@ -48,7 +48,7 @@ class LlamaModelSwapper(
 
         private const val MODEL_RAM_MULTIPLIER = 1.15
         private const val DEFAULT_CONTEXT_SIZE = 2048
-        private const val MAX_DEFAULT_THREADS = 2
+        private const val MAX_DEFAULT_THREADS = 1
 
         /*
          * Every LlamaModelSwapper instance in this app process
@@ -407,7 +407,7 @@ class LlamaModelSwapper(
                             absoluteModelPath =
                                 localModelFile.absolutePath,
                             contextSize = request.contextSize.coerceIn(128, 2048),
-                            threadCount = request.threadCount.coerceIn(1, 4)
+                            threadCount = 1
                         )
 
                     if (handle == 0L) {
@@ -843,7 +843,7 @@ class LlamaModelSwapper(
     }
 
     private fun defaultThreadCount(): Int {
-        // Two CPU workers avoid oversubscribing Android big.LITTLE clusters.
-        return MAX_DEFAULT_THREADS
+        // Single-threaded ggml execution is the conservative Android ARM fallback.
+        return 1
     }
 }
