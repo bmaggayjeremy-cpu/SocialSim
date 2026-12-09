@@ -37,7 +37,7 @@ constexpr int64_t GENERATION_TIMEOUT_MS = 90000;
 constexpr uint32_t MAX_CONTEXT_SIZE = 2048;
 constexpr uint32_t MAX_LOGICAL_BATCH = 512;
 constexpr uint32_t MAX_PHYSICAL_BATCH = 256;
-constexpr int32_t MAX_NATIVE_THREADS = 1;
+constexpr int32_t MAX_NATIVE_THREADS = 4;
 
 enum class Stage { TOKENIZING, PROMPT_DECODE, SAMPLING, TOKEN_LOOP, TIMED_OUT, COMPLETE, ERROR };
 const char* stageName(Stage s) {
@@ -495,6 +495,18 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             {"user", userMessage.c_str()}
         };
         std::string effectiveChatTemplate = state->chatTemplate;
+        bool qwen3ThinkingDisabled = false;
+        if (state->isQwen3 &&
+            effectiveChatTemplate.find("enable_thinking") != std::string::npos) {
+            // Disable Qwen3 template reasoning by default as well as sending
+            // /no_think in the user message. The C API has no template kwargs.
+            size_t defaultPosition = 0;
+            while ((defaultPosition = effectiveChatTemplate.find("default(true)", defaultPosition)) != std::string::npos) {
+                effectiveChatTemplate.replace(defaultPosition, 13, "default(false)");
+                defaultPosition += 14;
+            }
+            qwen3ThinkingDisabled = true;
+        }
         bool lfm3ThinkingDisabled = false;
         if (state->isLfm3) {
             // Liquid AI's LFM3 template supports enable_thinking; llama.cpp's
@@ -554,6 +566,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             (effectiveChatTemplate.find("<|im_start|>") != std::string::npos
                 ? "ChatML" : "model-native") +
             " qwen3_no_think=" + (state->isQwen3 ? "yes" : "no") +
+            " qwen3_template_thinking_disabled=" + (qwen3ThinkingDisabled ? "yes" : "no") +
             " lfm3_thinking_disabled=" + (lfm3ThinkingDisabled ? "yes" : "no") +
             " lfm3_closed_prefix_fallback=" + (lfm3ClosedThinkingPrefix ? "yes" : "no") +
             " lfm3_think_filter=yes");

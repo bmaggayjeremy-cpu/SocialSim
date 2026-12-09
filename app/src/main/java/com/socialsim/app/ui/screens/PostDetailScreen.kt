@@ -262,17 +262,9 @@ fun PostDetailScreen(
     ) {
         comments.filter { comment ->
             val reply = comment.post
-
-            reply.parentPostId == currentPostId &&
-                (
-                    reply.content.isNotBlank() ||
-                        !reply.mediaReferenceId.isNullOrBlank()
-                ) &&
-                (
-                    comment.author?.id?.let { it in followingIds } == true ||
-                        reply.likeCount > 0 ||
-                        reply.authorAccountId == activeAccountId
-                )
+            // Post detail shows the full thread regardless of feed-following rules.
+            reply.content.isNotBlank() ||
+                !reply.mediaReferenceId.isNullOrBlank()
         }
     }
 
@@ -624,7 +616,7 @@ fun PostDetailScreen(
                     ) { comment ->
                         ReplyPostCard(
                             comment = comment,
-                            parentHandle = username,
+                            parentHandle = comment.parentHandle,
                             activeAccountId = activeAccountId,
                             activeCharacterId = activeCharacterId,
                             postRepository = postRepository,

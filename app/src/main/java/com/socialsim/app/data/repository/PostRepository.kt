@@ -20,7 +20,8 @@ import kotlinx.coroutines.flow.map
 data class FeedComment(
     val post: PostEntity,
     val author: AccountEntity?,
-    val authorCharacter: CharacterEntity?
+    val authorCharacter: CharacterEntity?,
+    val parentHandle: String = "unknown"
 )
 
 class PostRepository(
@@ -335,29 +336,50 @@ class PostRepository(
         parentPostId: String
     ): Flow<List<FeedComment>> =
         combine(
-            interactionDao.getChildPosts(parentPostId),
+            postDao.getTimeline(),
             accountDao.getAll(),
             characterDao.getAll()
-        ) { posts, accounts, characters ->
+        ) { allPosts, accounts, characters ->
             val accountsById = accounts.associateBy { it.id }
             val charactersById = characters.associateBy { it.id }
+            val postsById = allPosts.associateBy { it.id }
+            val descendants = mutableListOf<PostEntity>()
+            var parentIds = setOf(parentPostId)
+            val visited = mutableSetOf(parentPostId)
 
-            posts.asSequence()
-                .filter { post ->
-                    post.parentPostId == parentPostId &&
+            // Walk every depth of the reply tree, not only direct children.
+            while (parentIds.isNotEmpty()) {
+                val children = allPosts.filter { post ->
+                    post.parentPostId != null &&
+                        post.parentPostId in parentIds &&
+                        post.id !in visited &&
                         !post.isDeleted &&
                         !post.isRepostEntry() &&
                         post.hasRenderableContent()
-                }
-                .map { post ->
-                    FeedComment(
-                        post = post,
-                        author = accountsById[post.authorAccountId],
-                        authorCharacter = post.authorCharacterId
-                            ?.let(charactersById::get)
-                    )
-                }
-                .toList()
+                }.sortedBy { it.createdAt }
+                if (children.isEmpty()) break
+                descendants.addAll(children)
+                visited.addAll(children.map { it.id })
+                parentIds = children.map { it.id }.toSet()
+            }
+
+            descendants.map { post ->
+                val parent = post.parentPostId?.let(postsById::get)
+                val parentHandle = parent?.let { parentPost ->
+                    val parentCharacter = parentPost.authorCharacterId
+                        ?.let(charactersById::get)
+                    parentCharacter?.username
+                        ?: accountsById[parentPost.authorAccountId]?.username
+                        ?: "unknown"
+                } ?: "unknown"
+
+                FeedComment(
+                    post = post,
+                    author = accountsById[post.authorAccountId],
+                    authorCharacter = post.authorCharacterId?.let(charactersById::get),
+                    parentHandle = parentHandle
+                )
+            }
         }
 
     suspend fun createComment(

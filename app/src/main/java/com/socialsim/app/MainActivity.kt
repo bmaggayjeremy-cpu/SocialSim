@@ -75,6 +75,8 @@ import com.socialsim.app.data.repository.AccountOnboardingRepository
 import com.socialsim.app.data.repository.AccountUnreadCount
 import com.socialsim.app.data.repository.ActiveIdentityStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
+import com.socialsim.app.data.repository.CharacterAppearanceGenerationQueue
+import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.DirectMessageRepository
 import com.socialsim.app.data.repository.FollowRepository
 import com.socialsim.app.data.repository.GroupChatRepository
@@ -109,6 +111,7 @@ import com.socialsim.app.ui.theme.SocialSimTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -220,6 +223,10 @@ private fun SocialSimApp(
     }
 
     val allAccounts by database.accountDao()
+        .getAll()
+        .collectAsState(initial = emptyList())
+
+    val appearanceCharacters by database.characterDao()
         .getAll()
         .collectAsState(initial = emptyList())
 
@@ -483,7 +490,8 @@ private fun SocialSimApp(
         InvitationDecisionEngine(
             database = database,
             promptBuilder = characterPromptBuilder,
-            modelSwapper = llamaModelSwapper
+            modelSwapper = llamaModelSwapper,
+            presenceStore = characterPresenceStore
         )
     }
 
@@ -595,6 +603,32 @@ private fun SocialSimApp(
 
     var showMessageInvitation by rememberSaveable {
         mutableStateOf(false)
+    }
+
+    var isMessagesConversationOpen by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(appearanceCharacters, isMessagesConversationOpen, showRoleplayScene) {
+        if (!isMessagesConversationOpen && !showRoleplayScene) {
+            appearanceCharacters.filter { it.isActive && !it.isPaused }.forEach { character ->
+                launch {
+                    characterPresenceStore.observePresence(character.id).collect { presence ->
+                        if (
+                            presence == CharacterPresence.ACTIVE &&
+                            !isMessagesConversationOpen &&
+                            !showRoleplayScene
+                        ) {
+                            CharacterAppearanceGenerationQueue.enqueue(
+                                context = appContext,
+                                database = database,
+                                characterId = character.id
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     var showBackupRestore by rememberSaveable {
@@ -728,6 +762,7 @@ private fun SocialSimApp(
         selectedTab = tab
         if (tab != SocialTab.MESSAGES) {
             showMessageInvitation = false
+            isMessagesConversationOpen = false
         }
         showRoleplayScene = false
         showBackupRestore = false
@@ -918,6 +953,7 @@ private fun SocialSimApp(
                      */
                     if (
                         selectedTab == SocialTab.MESSAGES &&
+                        isMessagesConversationOpen &&
                         !showRoleplayScene &&
                         !showAccountProfile
                     ) {
@@ -1153,6 +1189,10 @@ private fun SocialSimApp(
                                 showInvitationForm = showMessageInvitation,
                                 onInvitationFormChange = { visible ->
                                     showMessageInvitation = visible
+                                },
+                                onConversationVisibilityChanged = { isOpen ->
+                                    isMessagesConversationOpen = isOpen
+                                    if (!isOpen) showMessageInvitation = false
                                 }
                             )
 

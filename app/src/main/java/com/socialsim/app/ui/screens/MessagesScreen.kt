@@ -85,7 +85,8 @@ fun MessagesScreen(
     onRecipientHandled: () -> Unit = {},
     onOpenProfile: (String) -> Unit = {},
     showInvitationForm: Boolean = false,
-    onInvitationFormChange: (Boolean) -> Unit = {}
+    onInvitationFormChange: (Boolean) -> Unit = {},
+    onConversationVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     var selectedSection by remember { mutableStateOf("DIRECT") }
     var isDirectConversationOpen by remember { mutableStateOf(false) }
@@ -94,6 +95,10 @@ fun MessagesScreen(
         if (!initialRecipientAccountId.isNullOrBlank()) {
             selectedSection = "DIRECT"
         }
+    }
+
+    LaunchedEffect(isDirectConversationOpen) {
+        onConversationVisibilityChanged(isDirectConversationOpen)
     }
 
     Column(
@@ -134,7 +139,10 @@ fun MessagesScreen(
         when (selectedSection) {
             "GROUPS" -> GroupChatScreen(
                 repository = groupChatRepository,
-                activeIdentityStore = activeIdentityStore
+                activeIdentityStore = activeIdentityStore,
+                onConversationVisibilityChanged = {
+                    isDirectConversationOpen = it
+                }
             )
 
             else -> DirectMessagesContent(
@@ -361,6 +369,7 @@ private fun DirectMessagesContent(
     var messageText by remember { mutableStateOf("") }
     var invitationActivity by remember { mutableStateOf("") }
     var invitationLocation by remember { mutableStateOf("") }
+    var isSendingInvitation by remember { mutableStateOf(false) }
     var showSuggestedSection by remember { mutableStateOf(true) }
     var statusMessage by remember { mutableStateOf("") }
 
@@ -476,7 +485,11 @@ private fun DirectMessagesContent(
         onInvitationFormChange(false)
         statusMessage = ""
     }
-        LaunchedEffect(selectedConversationId, selectedAccountId) {
+    LaunchedEffect(
+        selectedConversationId,
+        selectedAccountId,
+        messages.lastOrNull()?.message?.id
+    ) {
         val conversationId = selectedConversationId
         val accountId = selectedAccountId
 
@@ -1066,6 +1079,7 @@ private fun DirectMessagesContent(
 
                             Button(
                                 onClick = {
+                                    if (isSendingInvitation) return@Button
                                     val accountId = selectedAccountId
                                     val conversationId = selectedConversationId
 
@@ -1073,31 +1087,38 @@ private fun DirectMessagesContent(
                                         !accountId.isNullOrBlank() &&
                                         !conversationId.isNullOrBlank()
                                     ) {
+                                        isSendingInvitation = true
+                                        val activity = invitationActivity
+                                        val location = invitationLocation
+                                        invitationActivity = ""
+                                        invitationLocation = ""
+                                        onInvitationFormChange(false)
+
                                         scope.launch {
                                             try {
                                                 repository.sendEventInvitation(
                                                     conversationId = conversationId,
                                                     senderAccountId = accountId,
-                                                    activityScenario = invitationActivity,
-                                                    location = invitationLocation
+                                                    activityScenario = activity,
+                                                    location = location
                                                 )
-                                                invitationActivity = ""
-                                                invitationLocation = ""
-                                                onInvitationFormChange(false)
                                                 statusMessage = "Event invitation sent."
                                             } catch (exception: Exception) {
                                                 statusMessage = exception.message
                                                     ?: "Could not send this invitation."
+                                            } finally {
+                                                isSendingInvitation = false
                                             }
                                         }
                                     }
                                 },
                                 enabled = invitationActivity.isNotBlank() &&
                                     invitationLocation.isNotBlank() &&
-                                    selectedAccountId != null,
+                                    selectedAccountId != null &&
+                                    !isSendingInvitation,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Send invitation")
+                                Text(if (isSendingInvitation) "Sending..." else "Send invitation")
                             }
                         }
                 }

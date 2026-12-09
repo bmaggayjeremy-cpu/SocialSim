@@ -30,10 +30,12 @@ class LocalDreamBridge {
 
         private const val CONNECT_TIMEOUT = 8000
         private const val HEALTH_READ_TIMEOUT = 10000
-        private const val GENERATION_READ_TIMEOUT = 0
+        private const val GENERATION_READ_TIMEOUT = 180_000
 
         private const val HEALTH_PROMPT =
             "SocialSim connection test"
+
+        private val imageGenerationMutex = Mutex()
     }
 
     private val healthCheckMutex = Mutex()
@@ -155,7 +157,8 @@ class LocalDreamBridge {
         cfg: Float = 7.5f,
         size: Int = 512,
         seed: Long? = null
-    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+    ): Result<Bitmap> = imageGenerationMutex.withLock {
+        withContext(Dispatchers.IO) {
 
         if (prompt.isBlank()) {
             return@withContext Result.failure(
@@ -277,6 +280,7 @@ class LocalDreamBridge {
 
         } finally {
             connection?.disconnect()
+        }
         }
     }
 

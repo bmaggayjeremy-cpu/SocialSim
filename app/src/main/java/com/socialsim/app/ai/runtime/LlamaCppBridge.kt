@@ -66,7 +66,7 @@ object LlamaCppBridge {
             nativeLoadModel(
                 absoluteModelPath,
                 contextSize.coerceIn(128, 2048),
-                1
+                threadCount.coerceIn(1, 4)
             )
         } catch (error: LinkageError) {
             throw IllegalStateException("Native model loading JNI failed.", error)

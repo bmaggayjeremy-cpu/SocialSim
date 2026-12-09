@@ -6,6 +6,7 @@ import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.prompt.CharacterPromptBuilder
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
 import com.socialsim.app.ai.runtime.LlamaGenerationPriority
+import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
@@ -17,6 +18,7 @@ import com.socialsim.app.data.entity.PostLikeEntity
 import com.socialsim.app.data.repository.MemoryRepository
 import com.socialsim.app.data.repository.PostBookmarkStore
 import com.socialsim.app.data.repository.PostViewStore
+import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.RelationshipMetrics
 import com.socialsim.app.data.repository.RelationshipMetricsStore
 import com.socialsim.app.data.repository.RelationshipRepository
@@ -33,7 +35,9 @@ class AutonomousAIActionEngine(
     private val modelSwapper: LlamaModelSwapper,
     private val relationshipMetricsStore: RelationshipMetricsStore? = null,
     private val bookmarkStore: PostBookmarkStore? = null,
-    private val postViewStore: PostViewStore
+    private val postViewStore: PostViewStore,
+    private val localDreamBridge: LocalDreamBridge? = null,
+    private val roleplayImageRepository: RoleplayImageRepository? = null
 ) {
 
     companion object {
@@ -1422,6 +1426,76 @@ class AutonomousAIActionEngine(
 
         require(cleaned.isNotBlank()) {
             "The generated post was empty."
+        }
+
+        // Occasionally add a Local Dream photo that illustrates the post.
+        // Skip image work whenever Roleplay, a DM, Major Character work, or
+        // another native generation is pending.
+        val imageBridge = localDreamBridge
+        val imageRepository = roleplayImageRepository
+        val mayGeneratePhoto =
+            Random.nextInt(100) < 15 &&
+                imageBridge != null &&
+                imageRepository != null &&
+                !LlamaModelSwapper.isRoleplaySessionActive() &&
+                !LlamaModelSwapper.hasPendingHighPriorityRequests() &&
+                !LlamaModelSwapper.isNativeGenerationBusy()
+
+        if (mayGeneratePhoto) {
+            try {
+                if (
+                    !LlamaModelSwapper.isRoleplaySessionActive() &&
+                    !LlamaModelSwapper.hasPendingHighPriorityRequests() &&
+                    !LlamaModelSwapper.isNativeGenerationBusy() &&
+                    imageBridge!!.checkHealth()
+                ) {
+                    val photoPrompt =
+                        "Photorealistic candid smartphone photograph illustrating this social media post by " +
+                            character.displayName + ": " + cleaned.take(500) +
+                            ". Character visual and lifestyle context: " +
+                            listOf(character.personality, character.background, character.likes)
+                                .filter { it.isNotBlank() }.joinToString(". ").take(500) +
+                            ". Real-world photography, believable details, natural light, " +
+                            "authentic composition, no text, no logo, no watermark."
+                    val bitmap = imageBridge.generateImage(
+                        prompt = photoPrompt,
+                        negativePrompt = "illustration, anime, cartoon, painting, 3d render, text, logo, watermark, blurry",
+                        steps = 26,
+                        cfg = 7.0f,
+                        size = 512
+                    ).getOrNull()
+
+                    if (bitmap != null) {
+                        try {
+                            val saved = imageRepository!!.approveImage(
+                                characterId = character.id,
+                                bitmap = bitmap,
+                                caption = cleaned,
+                                postToCharacterProfile = true
+                            )
+                            val photoPostId = saved.postId
+                            if (!photoPostId.isNullOrBlank()) {
+                                simulationRepository.recordActivity(
+                                    characterId = character.id,
+                                    activityType = "CREATED_POST",
+                                    description = "Created a photo post: ${cleaned.take(180)}",
+                                    relatedEntityType = "POST",
+                                    relatedEntityId = photoPostId
+                                )
+                                return AutonomousActionResult(
+                                    actionType = "PHOTO_POST",
+                                    performed = true,
+                                    detail = "Created a personalized post with a realistic Local Dream photo."
+                                )
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // A failed photo attempt falls back to the normal text post.
+            }
         }
 
         val post =

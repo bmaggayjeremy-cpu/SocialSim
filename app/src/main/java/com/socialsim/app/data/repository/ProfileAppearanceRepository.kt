@@ -1,6 +1,7 @@
 package com.socialsim.app.data.repository
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.room.withTransaction
 import com.socialsim.app.data.AppDatabase
@@ -160,6 +161,119 @@ class ProfileAppearanceRepository(
         )
 
         return updatedCharacter
+    }
+
+    /**
+     * Persists a Local Dream-generated character avatar in the same
+     * private media store used by manually selected profile pictures.
+     */
+    suspend fun saveGeneratedCharacterAvatar(
+        characterId: String,
+        bitmap: Bitmap
+    ): CharacterEntity {
+        val character = database.characterDao().getById(characterId)
+            ?: throw IllegalArgumentException("The character could not be found.")
+        val link = database.characterAccountLinkDao().getByCharacterId(characterId)
+            ?: throw IllegalStateException("The character has no linked AI account.")
+        if (!character.profileMediaId.isNullOrBlank()) return character
+
+        val media = withContext(Dispatchers.IO) {
+            if (!profileDirectory.exists()) {
+                check(profileDirectory.mkdirs()) {
+                    "SocialSim could not create its profile-picture folder."
+                }
+            }
+            val id = UUID.randomUUID().toString()
+            val file = File(profileDirectory, "$id.generated.jpg")
+            val saved = FileOutputStream(file).use {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 94, it)
+            }
+            check(saved && file.length() > 0L) {
+                "SocialSim could not save the generated profile picture."
+            }
+            MediaReferenceEntity(
+                id = id,
+                ownerAccountId = link.accountId,
+                ownerCharacterId = characterId,
+                localUri = file.absolutePath,
+                mimeType = "image/jpeg",
+                mediaType = "PROFILE_IMAGE",
+                fileSizeBytes = file.length()
+            )
+        }
+
+        try {
+            return database.withTransaction {
+                val latest = database.characterDao().getById(characterId)
+                    ?: throw IllegalArgumentException("The character could not be found.")
+                if (!latest.profileMediaId.isNullOrBlank()) {
+                    File(media.localUri).delete()
+                    return@withTransaction latest
+                }
+                val account = database.accountDao().getById(link.accountId)
+                    ?: throw IllegalStateException("The linked AI account could not be found.")
+                database.mediaReferenceDao().insert(media)
+                val updated = latest.copy(
+                    profileMediaId = media.id,
+                    updatedAt = System.currentTimeMillis()
+                )
+                database.characterDao().update(updated)
+                database.accountDao().update(
+                    account.copy(
+                        profileMediaId = media.id,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                updated
+            }
+        } catch (exception: Exception) {
+            File(media.localUri).delete()
+            throw exception
+        }
+    }
+
+    /**
+     * Saves a generated character banner in private app storage.
+     * Banner metadata remains in the existing JSON appearance file.
+     */
+    suspend fun saveGeneratedCharacterBanner(
+        characterId: String,
+        bitmap: Bitmap
+    ): ProfileBanner {
+        database.characterDao().getById(characterId)
+            ?: throw IllegalArgumentException("The character could not be found.")
+        getCharacterBanner(characterId)?.let { return it }
+
+        val banner = withContext(Dispatchers.IO) {
+            if (!bannerDirectory.exists()) {
+                check(bannerDirectory.mkdirs()) {
+                    "SocialSim could not create its private banner folder."
+                }
+            }
+            val id = UUID.randomUUID().toString()
+            val file = File(bannerDirectory, "$id.generated.jpg")
+            val saved = FileOutputStream(file).use {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)
+            }
+            check(saved && file.length() > 0L) {
+                "SocialSim could not save the generated profile banner."
+            }
+            ProfileBanner(file.absolutePath, "image/jpeg", System.currentTimeMillis())
+        }
+
+        try {
+            writeAppearanceEntry("characters", characterId) { entry ->
+                if (entry.optString("bannerPath").isBlank()) {
+                    entry.put("bannerPath", banner.localPath)
+                    entry.put("bannerMimeType", banner.mimeType)
+                    entry.put("bannerUpdatedAt", banner.updatedAt)
+                }
+            }
+            return getCharacterBanner(characterId) ?: banner
+        } catch (exception: Exception) {
+            File(banner.localPath).delete()
+            throw exception
+        }
     }
 
     suspend fun getAccountProfileImagePath(accountId: String): String? {

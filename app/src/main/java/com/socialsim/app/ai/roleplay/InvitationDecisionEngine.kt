@@ -12,6 +12,8 @@ import com.socialsim.app.data.model.EventInvitation
 import com.socialsim.app.data.model.EventInvitationCodec
 import com.socialsim.app.data.model.RoleplaySession
 import com.socialsim.app.data.model.RoleplaySessionCodec
+import com.socialsim.app.data.model.CharacterPresence
+import com.socialsim.app.data.repository.CharacterPresenceStore
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
@@ -24,7 +26,8 @@ data class InvitationDecisionResult(
 class InvitationDecisionEngine(
     private val database: AppDatabase,
     private val promptBuilder: CharacterPromptBuilder,
-    private val modelSwapper: LlamaModelSwapper
+    private val modelSwapper: LlamaModelSwapper,
+    private val presenceStore: CharacterPresenceStore
 ) {
 
     private val accountDao = database.accountDao()
@@ -165,6 +168,13 @@ class InvitationDecisionEngine(
             "This character is currently paused."
         }
 
+        // Sleeping/offline characters leave invitations pending. Awake or
+        // temporarily-away characters accept immediately so Roleplay can start.
+        val currentPresence = presenceStore.refreshPresence(character.id)
+        require(currentPresence != CharacterPresence.OFFLINE) {
+            "This character is asleep or offline. The invitation remains pending."
+        }
+
         /*
          * Select the social model dynamically.
          * Promoting an NPC therefore changes the model role
@@ -221,18 +231,11 @@ class InvitationDecisionEngine(
             maximumMemoriesPerLayer = 10
         )
 
-        val rawResponse = modelSwapper.generate(
-            role = modelRole,
-            prompt = prompt,
-            maxTokens = 180
-        ).getOrElse { error ->
-            throw IllegalStateException(
-                error.message
-                    ?: "The character's local AI model could not respond."
-            )
-        }
-
-        val decisionJson = extractJsonObject(rawResponse)
+        // Auto-accept keeps invitations immediately playable and avoids
+        // making scene entry wait for a separate social-model generation.
+        val decisionJson = JSONObject()
+            .put("decision", "ACCEPT")
+            .put("reply", "That sounds fun — I'd love to join you!")
 
         val decision = decisionJson
             .optString("decision")

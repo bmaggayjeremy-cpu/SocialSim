@@ -8,11 +8,13 @@ import com.socialsim.app.ai.AIModelReadiness
 import com.socialsim.app.ai.model.ModelAssignmentStore
 import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
+import com.socialsim.app.ai.runtime.LocalDreamBridge
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.CharacterEntity
 import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.AutonomySettingsStore
 import com.socialsim.app.data.repository.CharacterPresenceStore
+import com.socialsim.app.data.repository.RoleplayImageRepository
 import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.PostBookmarkStore
 import com.socialsim.app.data.repository.PostViewStore
@@ -203,13 +205,18 @@ object LiveAutonomyRuntime {
                 assignmentStore = assignmentStore
             )
 
+        private val localDreamBridge = LocalDreamBridge()
+        private val roleplayImageRepository = RoleplayImageRepository(appContext, database)
+
         private val actionEngine =
             AutonomousAIActionEngine(
                 database = database,
                 modelSwapper = modelSwapper,
                 relationshipMetricsStore = relationshipMetricsStore,
                 bookmarkStore = PostBookmarkStore(appContext),
-                postViewStore = PostViewStore(appContext)
+                postViewStore = PostViewStore(appContext),
+                localDreamBridge = localDreamBridge,
+                roleplayImageRepository = roleplayImageRepository
             )
 
         private val dmReplyEngine =

@@ -44,7 +44,8 @@ import java.util.Date
 @Composable
 fun GroupChatScreen(
     repository: GroupChatRepository,
-    activeIdentityStore: ActiveIdentityStore
+    activeIdentityStore: ActiveIdentityStore,
+    onConversationVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
 
@@ -129,6 +130,10 @@ fun GroupChatScreen(
         selectedAccountIds = emptySet()
         messageText = ""
         statusMessage = ""
+    }
+
+    LaunchedEffect(selectedGroupId) {
+        onConversationVisibilityChanged(selectedGroupId != null)
     }
 
     /*

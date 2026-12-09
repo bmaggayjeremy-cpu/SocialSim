@@ -31,7 +31,7 @@ class DirectMessageAIReplyEngine(
     companion object {
         private const val MAX_RECENT_MESSAGES = 10
         private const val MAX_PROMPT_CHARACTERS = 1800
-        private const val MAX_GENERATION_TOKENS = 256
+        private const val MAX_GENERATION_TOKENS = 120
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val GENERATION_TIMEOUT_MILLIS = 100_000L
         private const val MAX_REPLY_LENGTH = 900
@@ -359,9 +359,9 @@ class DirectMessageAIReplyEngine(
             append("Understand casual greetings and texting styles such as heyy, sup, and yo naturally; ")
             append("minor typos are not a problem. Only ask what they mean if the message is genuinely unreadable. ")
             append("Keep it warm, grounded, brief, and true to your personality. ")
-            append("Usually send one short bubble. If one thought naturally needs multiple texts, ")
-            append("send 2 or 3 short bubbles separated exactly by |||. Never send more than 3. ")
-            append("Do not repeat or answer your own previous bubbles. Output only message text and separators. ")
+            append("Usually send one short bubble. If you split a thought into 2 or 3 texts, make them one connected train of thought: each bubble must naturally continue the previous one. ")
+            append("For example, greet once, add a related detail, then ask a natural question. Never restart the conversation, repeat the greeting, or send unrelated sentences. ")
+            append("Separate connected bubbles exactly with ||| and never send more than 3. Output only message text and separators. ")
             append("No asterisk actions, stage directions, narration, or signatures. ")
             append("Never mention AI, bots, acting, roleplay, or being in character.")
         }.take(MAX_PROMPT_CHARACTERS)
@@ -690,13 +690,38 @@ class DirectMessageAIReplyEngine(
     }
 
     /**
+     * Removes complete, partial, or unclosed thinking markup before
+     * splitting the model output into visible chat bubbles.
+     */
+    private fun stripThinkingMarkup(input: String): String {
+        var output = input
+        val openTag = Regex("(?i)<\\s*think\\b[^>]*>")
+        val closeTag = Regex("(?i)</\\s*think\\s*>")
+
+        while (true) {
+            val opening = openTag.find(output) ?: break
+            val closing = closeTag.find(output, opening.range.last + 1)
+            output = if (closing == null) {
+                output.substring(0, opening.range.first)
+            } else {
+                output.removeRange(opening.range.first, closing.range.last + 1)
+            }
+        }
+
+        output = closeTag.replace(output, "")
+        output = Regex("(?i)<\\s*/?\\s*think\\b[^>]*$").replace(output, "")
+        return output.trim()
+    }
+
+    /**
      * Parses one to three plain-text chat bubbles. The model uses |||
      * between bubbles; line breaks are also accepted as a safe fallback.
      */
     private fun cleanReplyBubbles(
         generatedText: String
     ): List<String>? {
-        val parts = generatedText
+        val sanitizedText = stripThinkingMarkup(generatedText)
+        val parts = sanitizedText
             .replace("\r\n", "\n")
             .split(Regex("""\s*(?:\|\|\|?|\n+)\s*"""))
             .mapNotNull { part ->

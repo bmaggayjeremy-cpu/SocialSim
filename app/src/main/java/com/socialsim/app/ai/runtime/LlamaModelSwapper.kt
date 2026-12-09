@@ -53,7 +53,7 @@ class LlamaModelSwapper(
 
         private const val MODEL_RAM_MULTIPLIER = 1.15
         private const val DEFAULT_CONTEXT_SIZE = 2048
-        private const val MAX_DEFAULT_THREADS = 1
+        private const val MAX_DEFAULT_THREADS = 4
 
         /*
          * Every LlamaModelSwapper instance in this app process
@@ -80,6 +80,14 @@ class LlamaModelSwapper(
                 activeRoleplaySessions.decrementAndGet()
             }
         }
+
+        fun hasPendingHighPriorityRequests(): Boolean =
+            roleplayWaiters.get() > 0 ||
+                majorCharacterWaiters.get() > 0 ||
+                directMessageWaiters.get() > 0
+
+        fun isNativeGenerationBusy(): Boolean =
+            nativeModelMutex.isLocked
 
         /*
          * These fields describe the one process-wide native model.
@@ -462,7 +470,7 @@ class LlamaModelSwapper(
                         LlamaCppBridge.loadModel(
                             absoluteModelPath = localModelFile.absolutePath,
                             contextSize = request.contextSize.coerceIn(128, 2048),
-                            threadCount = 1
+                            threadCount = request.threadCount.coerceIn(1, MAX_DEFAULT_THREADS)
                         )
                     }
 
@@ -938,6 +946,6 @@ class LlamaModelSwapper(
 
     private fun defaultThreadCount(): Int {
         // Single-threaded ggml execution is the conservative Android ARM fallback.
-        return 1
+        return 4
     }
 }
