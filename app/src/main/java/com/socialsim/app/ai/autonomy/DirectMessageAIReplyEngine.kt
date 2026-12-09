@@ -488,11 +488,9 @@ class DirectMessageAIReplyEngine(
         }
 
         /*
-         * Save the visible TEXT reply and the internal duplicate-
-         * prevention marker in one Room transaction.
-         *
-         * The marker uses the existing REACTION message type.
-         * No Room entity, DAO, migration, or database version change
+         * Save each visible TEXT bubble in order, then write the internal
+         * duplicate-prevention marker. The marker uses the existing REACTION
+         * message type; no Room entity, DAO, migration, or version change
          * is needed.
          */
         val replySaved = try {
@@ -694,7 +692,7 @@ class DirectMessageAIReplyEngine(
             .replace("\r\n", "\n")
             .split(Regex("""\s*(?:\|\|\|?|\n+)\s*"""))
             .mapNotNull { part ->
-                cleanReply(part)?.take(320)?.ifBlank { null }
+                cleanReply(part)?.take(300)?.ifBlank { null }
             }
             .take(3)
 
@@ -742,6 +740,11 @@ class DirectMessageAIReplyEngine(
                 break
             }
         }
+
+        // Remove optional model labels such as "Message 1:" or "2)". 
+        cleaned = Regex("""(?i)^(?:message\\s*)?\\d+\\s*[:.)-]\\s*""")
+            .replaceFirst(cleaned, "")
+            .trim()
 
         /*
          * Remove surrounding quotation marks only when they
