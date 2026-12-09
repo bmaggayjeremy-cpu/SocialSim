@@ -696,7 +696,7 @@ class DirectMessageAIReplyEngine(
             }
             .take(3)
 
-        return parts.ifEmpty { null }
+        return if (parts.isEmpty()) null else parts
     }
 
     /**
