@@ -115,6 +115,9 @@ class AutonomousAIActionEngine(
     private val participantDao = database.conversationParticipantDao()
     private val messageDao = database.directMessageDao()
 
+    // Shared by the foreground runtime so adjacent characters naturally vary actions.
+    private var lastCycleAction: String? = null
+
     private val relationshipRepository =
         RelationshipRepository(
             characterDao = characterDao,
@@ -341,19 +344,26 @@ class AutonomousAIActionEngine(
         val notFavorited = eligiblePosts.filter { it.post.id !in favorites }
 
         val options = mutableListOf<Triple<String, Int, List<ScoredPost>>>()
-        if (unliked.isNotEmpty()) options += Triple("LIKE", 25, unliked)
+        if (unliked.isNotEmpty()) options += Triple("LIKE", 20, unliked)
         if (eligiblePosts.isNotEmpty()) options += Triple("COMMENT", 20, eligiblePosts)
-        if (unreposted.isNotEmpty()) options += Triple("REPOST", 15, unreposted)
+        if (unreposted.isNotEmpty()) options += Triple("REPOST", 20, unreposted)
         if (bookmarkStore != null && notFavorited.isNotEmpty()) {
-            options += Triple("BOOKMARK", 15, notFavorited)
+            options += Triple("BOOKMARK", 20, notFavorited)
         }
-        options += Triple("POST", 25, emptyList())
+        options += Triple("POST", 20, emptyList())
 
-        var roll = Random.nextInt(options.sumOf { it.second })
-        val selected = options.first { option ->
+        // Avoid consecutive identical choices when another eligible action exists.
+        // Equal weights give every available action a fair chance over time.
+        val variedOptions = options.filterNot { it.first == lastCycleAction }
+            .ifEmpty { options }
+
+        var roll = Random.nextInt(variedOptions.sumOf { it.second })
+        val selected = variedOptions.first { option ->
             roll -= option.second
             roll < 0
         }
+        lastCycleAction = selected.first
+
         if (selected.first == "POST") return GeneratedAction(action = "POST")
 
         val target = selected.third.random()
