@@ -14,7 +14,10 @@ import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.MemoryRepository
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
@@ -27,7 +30,7 @@ class DirectMessageAIReplyEngine(
 
     companion object {
         private const val MAX_RECENT_MESSAGES = 1
-        private const val MAX_PROMPT_CHARACTERS = 760
+        private const val MAX_PROMPT_CHARACTERS = 1100
         private const val MAX_GENERATION_TOKENS = 256
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val GENERATION_TIMEOUT_MILLIS = 100_000L
@@ -343,7 +346,14 @@ class DirectMessageAIReplyEngine(
             conversationMessages.lastOrNull()?.let { previous ->
                 append("Recent context: ").append(previous.content.take(65)).append(". ")
             }
-            append("Reply in 1-2 casual, natural sentences. Output only the message itself. ")
+            append("React to their exact words like a real person texting, not like a poet. ")
+            append("If the message is a typo, one or two unclear letters, gibberish, or incomplete, ")
+            append("do not invent a meaning or turn it into a metaphor. Ask a simple clarification ")
+            append("such as \"??\", \"what?\", \"huh?\", or \"did you mean hi?\". ")
+            append("Keep the response grounded, casual, brief, and true to your personality. ")
+            append("Usually send one short bubble; when a thought naturally comes in parts, send ")
+            append("2 or 3 short bubbles separated exactly by |||. Never send more than 3. ")
+            append("Do not number bubbles. Output only the message text and separators. ")
             append("No asterisk actions, stage directions, narration, or signatures. ")
             append("Never mention AI, bots, acting, roleplay, or being in character.")
         }.take(MAX_PROMPT_CHARACTERS)
@@ -422,7 +432,7 @@ class DirectMessageAIReplyEngine(
             }
         }
 
-        val replyText = cleanReply(generated) ?: run {
+        val replyBubbles = cleanReplyBubbles(generated) ?: run {
             typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "The model returned empty or unusable reply text.")
             return false
         }
@@ -486,60 +496,126 @@ class DirectMessageAIReplyEngine(
          * is needed.
          */
         val replySaved = try {
-
-            database.withTransaction {
-
-                val transactionMessages = messageDao
-                    .getMessages(candidate.conversationId)
-                    .first()
-                    .filter {
-                        !it.isDeleted
-                    }
-
-                if (
-                    hasAlreadyReceivedReply(
-                        messages = transactionMessages,
-                        aiAccountId = candidate.aiAccountId,
-                        targetMessageId = candidate.message.id
-                    )
-                ) {
-                    return@withTransaction false
-                }
-
-                val currentConversation = conversationDao
-                    .getById(candidate.conversationId)
-                    ?: return@withTransaction false
-
-                messageDao.insert(
-                    DirectMessageEntity(
-                        conversationId = candidate.conversationId,
-                        senderAccountId = candidate.aiAccountId,
-                        content = replyText,
-                        messageType = "TEXT"
-                    )
+            try {
+                typingStore.setTyping(
+                    conversationId = candidate.conversationId,
+                    accountId = candidate.aiAccountId,
+                    isTyping = true
                 )
-
-                messageDao.insert(
-                    DirectMessageEntity(
-                        conversationId = candidate.conversationId,
-                        senderAccountId = candidate.aiAccountId,
-                        content = "$REPLY_MARKER${candidate.message.id}",
-                        messageType = "REACTION"
-                    )
-                )
-
-                conversationDao.update(
-                    currentConversation.copy(
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-
-                true
+            } catch (_: Exception) {
+                // Bubble delivery must continue even if the typing indicator is unavailable.
             }
 
+            /*
+             * Save bubbles in order, with a short human-like pause between them.
+             * NonCancellable keeps a multi-bubble reply from being cut in half
+             * if the foreground cycle is interrupted after delivery begins.
+             */
+            withContext(NonCancellable) {
+                val firstBubbleSaved = database.withTransaction {
+                    val transactionMessages = messageDao
+                        .getMessages(candidate.conversationId)
+                        .first()
+                        .filter { !it.isDeleted }
+
+                    if (
+                        hasAlreadyReceivedReply(
+                            messages = transactionMessages,
+                            aiAccountId = candidate.aiAccountId,
+                            targetMessageId = candidate.message.id
+                        )
+                    ) {
+                        return@withTransaction false
+                    }
+
+                    val currentConversation = conversationDao
+                        .getById(candidate.conversationId)
+                        ?: return@withTransaction false
+
+                    messageDao.insert(
+                        DirectMessageEntity(
+                            conversationId = candidate.conversationId,
+                            senderAccountId = candidate.aiAccountId,
+                            content = replyBubbles.first(),
+                            messageType = "TEXT"
+                        )
+                    )
+                    conversationDao.update(
+                        currentConversation.copy(updatedAt = System.currentTimeMillis())
+                    )
+                    true
+                }
+
+                if (!firstBubbleSaved) {
+                    false
+                } else {
+                    var allBubblesSaved = true
+
+                    for (bubble in replyBubbles.drop(1)) {
+                        delay(kotlin.random.Random.nextLong(500L, 1_501L))
+
+                        val bubbleSaved = database.withTransaction {
+                            val currentConversation = conversationDao
+                                .getById(candidate.conversationId)
+                                ?: return@withTransaction false
+
+                            messageDao.insert(
+                                DirectMessageEntity(
+                                    conversationId = candidate.conversationId,
+                                    senderAccountId = candidate.aiAccountId,
+                                    content = bubble,
+                                    messageType = "TEXT"
+                                )
+                            )
+                            conversationDao.update(
+                                currentConversation.copy(updatedAt = System.currentTimeMillis())
+                            )
+                            true
+                        }
+
+                        if (!bubbleSaved) {
+                            allBubblesSaved = false
+                            break
+                        }
+                    }
+
+                    if (!allBubblesSaved) {
+                        false
+                    } else {
+                        database.withTransaction {
+                            val currentConversation = conversationDao
+                                .getById(candidate.conversationId)
+                                ?: return@withTransaction false
+
+                            messageDao.insert(
+                                DirectMessageEntity(
+                                    conversationId = candidate.conversationId,
+                                    senderAccountId = candidate.aiAccountId,
+                                    content = "$REPLY_MARKER${candidate.message.id}",
+                                    messageType = "REACTION"
+                                )
+                            )
+                            conversationDao.update(
+                                currentConversation.copy(updatedAt = System.currentTimeMillis())
+                            )
+                            true
+                        }
+                    }
+                }
+            }
         } catch (exception: Exception) {
             typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "Could not save the generated reply: ${exception.message ?: exception.javaClass.simpleName}")
             false
+        } finally {
+            try {
+                typingStore.setTyping(
+                    conversationId = candidate.conversationId,
+                    accountId = candidate.aiAccountId,
+                    isTyping = false
+                )
+            } catch (_: Exception) {
+                // The typing store expires stale entries automatically.
+            }
         }
 
         if (replySaved) typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, null)
@@ -605,6 +681,24 @@ class DirectMessageAIReplyEngine(
                 ) &&
                 message.sentAt >= targetMessage.sentAt
         }
+    }
+
+    /**
+     * Parses one to three plain-text chat bubbles. The model uses |||
+     * between bubbles; line breaks are also accepted as a safe fallback.
+     */
+    private fun cleanReplyBubbles(
+        generatedText: String
+    ): List<String>? {
+        val parts = generatedText
+            .replace("\r\n", "\n")
+            .split(Regex("""\s*(?:\|\|\|?|\n+)\s*"""))
+            .mapNotNull { part ->
+                cleanReply(part)?.take(320)?.ifBlank { null }
+            }
+            .take(3)
+
+        return parts.ifEmpty { null }
     }
 
     /**
