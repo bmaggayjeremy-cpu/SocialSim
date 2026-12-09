@@ -742,7 +742,7 @@ class DirectMessageAIReplyEngine(
         }
 
         // Remove optional model labels such as "Message 1:" or "2)". 
-        cleaned = Regex("""(?i)^(?:message\\s*)?\\d+\\s*[:.)-]\\s*""")
+        cleaned = Regex("""(?i)^(?:message\s*)?\d+\s*[:.)-]\s*""")
             .replaceFirst(cleaned, "")
             .trim()
 
