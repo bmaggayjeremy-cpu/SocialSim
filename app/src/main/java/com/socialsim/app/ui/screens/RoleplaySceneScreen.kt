@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -161,6 +162,17 @@ fun RoleplaySceneScreen(
 
     val selectedSession = sessions.firstOrNull {
         it.session.id == selectedSessionId
+    }
+
+    DisposableEffect(selectedSessionId) {
+        if (selectedSessionId != null) {
+            com.socialsim.app.ai.runtime.LlamaModelSwapper.setRoleplaySessionActive(true)
+        }
+        onDispose {
+            if (selectedSessionId != null) {
+                com.socialsim.app.ai.runtime.LlamaModelSwapper.setRoleplaySessionActive(false)
+            }
+        }
     }
 
     LaunchedEffect(selectedSessionId) {

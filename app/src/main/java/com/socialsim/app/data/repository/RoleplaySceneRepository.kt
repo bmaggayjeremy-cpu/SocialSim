@@ -357,7 +357,8 @@ class RoleplaySceneRepository(
             role = ModelRole.ROLEPLAY,
             prompt = prompt,
             maxTokens = 420,
-            contextSize = 2048
+            contextSize = 2048,
+            priority = com.socialsim.app.ai.runtime.LlamaGenerationPriority.ROLEPLAY
         ).getOrElse { error ->
 
             throw IllegalStateException(

@@ -29,8 +29,8 @@ class DirectMessageAIReplyEngine(
 ) {
 
     companion object {
-        private const val MAX_RECENT_MESSAGES = 1
-        private const val MAX_PROMPT_CHARACTERS = 1100
+        private const val MAX_RECENT_MESSAGES = 10
+        private const val MAX_PROMPT_CHARACTERS = 1800
         private const val MAX_GENERATION_TOKENS = 256
         private const val MODEL_CONTEXT_SIZE = 1536
         private const val GENERATION_TIMEOUT_MILLIS = 100_000L
@@ -335,25 +335,33 @@ class DirectMessageAIReplyEngine(
             candidate.message.senderAccountId
         ) ?: return false
 
-        // One brief context message plus the incoming message keeps prefill tiny.
+        // Keep prior user messages and every bubble from the previous
+        // assistant turn together, in exact chronological order.
         val boundedPrompt = buildString {
             append("You are ").append(latestCharacter.displayName.take(24)).append(". ")
-            append("Text as this person, with this personality: ")
-                .append(latestCharacter.personality.take(90)).append(". ")
-            append("You are having an ordinary private text conversation with ")
-                .append(senderAccount.displayName.take(24)).append(". ")
-            append("Their message: ").append(candidate.message.content.take(130)).append(". ")
-            conversationMessages.lastOrNull()?.let { previous ->
-                append("Recent context: ").append(previous.content.take(65)).append(". ")
+            append("Personality: ").append(latestCharacter.personality.take(90)).append(". ")
+            append("You are casually texting with ").append(senderAccount.displayName.take(24)).append(".\n")
+            append("Conversation so far (oldest to newest):\n")
+            for (message in conversationMessages) {
+                val speaker = if (message.senderAccountId == candidate.aiAccountId) {
+                    latestCharacter.displayName
+                } else {
+                    accountDao.getById(message.senderAccountId)?.displayName
+                        ?.takeIf { it.isNotBlank() }
+                        ?: senderAccount.displayName
+                }
+                append(speaker.take(24)).append(": ")
+                    .append(message.content.take(105)).append("\n")
             }
-            append("React to their exact words like a real person texting, not like a poet. ")
-            append("If the message is a typo, one or two unclear letters, gibberish, or incomplete, ")
-            append("do not invent a meaning or turn it into a metaphor. Ask a simple clarification ")
-            append("such as \"??\", \"what?\", \"huh?\", or \"did you mean hi?\". ")
-            append("Keep the response grounded, casual, brief, and true to your personality. ")
-            append("Usually send one short bubble; when a thought naturally comes in parts, send ")
-            append("2 or 3 short bubbles separated exactly by |||. Never send more than 3. ")
-            append("Do not number bubbles. Output only the message text and separators. ")
+            append(senderAccount.displayName.take(24)).append(": ")
+                .append(candidate.message.content.take(180)).append("\n")
+            append("Reply to the latest message only, remembering the full exchange above. ")
+            append("Understand casual greetings and texting styles such as heyy, sup, and yo naturally; ")
+            append("minor typos are not a problem. Only ask what they mean if the message is genuinely unreadable. ")
+            append("Keep it warm, grounded, brief, and true to your personality. ")
+            append("Usually send one short bubble. If one thought naturally needs multiple texts, ")
+            append("send 2 or 3 short bubbles separated exactly by |||. Never send more than 3. ")
+            append("Do not repeat or answer your own previous bubbles. Output only message text and separators. ")
             append("No asterisk actions, stage directions, narration, or signatures. ")
             append("Never mention AI, bots, acting, roleplay, or being in character.")
         }.take(MAX_PROMPT_CHARACTERS)

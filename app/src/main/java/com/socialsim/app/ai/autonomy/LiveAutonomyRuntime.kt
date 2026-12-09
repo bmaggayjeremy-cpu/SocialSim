@@ -263,6 +263,7 @@ object LiveAutonomyRuntime {
         private var settingsJob: Job? = null
         private var loopJob: Job? = null
         private var nextCharacterIndex = 0
+        private var nextNpcCharacterIndex = 0
 
         fun start() {
             /*
@@ -751,6 +752,11 @@ object LiveAutonomyRuntime {
         private suspend fun runOneCycle() {
             cycleMutex.withLock {
                 try {
+                    if (com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive()) {
+                        LiveAutonomyRuntime.updateStatus("Roleplay active — background autonomy paused.")
+                        return@withLock
+                    }
+
                     val settings = settingsStore.settings.first()
                     if (!settings.isEnabled) return@withLock
 
@@ -806,15 +812,26 @@ object LiveAutonomyRuntime {
 
                     LiveAutonomyRuntime.updateStatus("Active — Running cycle for ${eligible.size} eligible AI character(s)...")
 
-                    // Limit each foreground pass to two characters and rotate
-                    // the starting point so larger rosters remain fair.
-                    val cycleEligible = if (eligible.size <= 2) {
-                        eligible
+                    // Finish a bounded Major Character batch first, then
+                    // a bounded NPC batch. Each model therefore serves its
+                    // characters together instead of swapping for every turn.
+                    val majorEligible = eligible.filter { it.isMajorCharacter }
+                    val npcEligible = eligible.filterNot { it.isMajorCharacter }
+                    val majorCycle = if (majorEligible.size <= 2) {
+                        majorEligible
                     } else {
-                        val offset = nextCharacterIndex % eligible.size
-                        nextCharacterIndex = (offset + 2) % eligible.size
-                        (eligible.drop(offset) + eligible.take(offset)).take(2)
+                        val offset = nextCharacterIndex % majorEligible.size
+                        nextCharacterIndex = (offset + 2) % majorEligible.size
+                        (majorEligible.drop(offset) + majorEligible.take(offset)).take(2)
                     }
+                    val npcCycle = if (npcEligible.size <= 2) {
+                        npcEligible
+                    } else {
+                        val offset = nextNpcCharacterIndex % npcEligible.size
+                        nextNpcCharacterIndex = (offset + 2) % npcEligible.size
+                        (npcEligible.drop(offset) + npcEligible.take(offset)).take(2)
+                    }
+                    val cycleEligible = majorCycle + npcCycle
 
                     /*
                      * Process pending human DMs before ordinary actions.
@@ -823,6 +840,10 @@ object LiveAutonomyRuntime {
                      */
                     for (character in cycleEligible) {
                         if (!settingsStore.settings.first().isEnabled) {
+                            return@withLock
+                        }
+
+                        if (com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive()) {
                             return@withLock
                         }
 
@@ -932,6 +953,7 @@ object LiveAutonomyRuntime {
 
                     for (character in cycleEligible) {
                         if (!settingsStore.settings.first().isEnabled) return@withLock
+                        if (com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive()) return@withLock
                         if (hasPendingDmWork()) return@withLock
 
                         val latestCharacter = database.characterDao().getById(character.id)

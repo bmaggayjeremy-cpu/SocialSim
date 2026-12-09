@@ -5,6 +5,7 @@ import com.socialsim.app.ai.memory.CharacterMemoryManager
 import com.socialsim.app.ai.model.ModelRole
 import com.socialsim.app.ai.prompt.CharacterPromptBuilder
 import com.socialsim.app.ai.runtime.LlamaModelSwapper
+import com.socialsim.app.ai.runtime.LlamaGenerationPriority
 import com.socialsim.app.data.AppDatabase
 import com.socialsim.app.data.entity.AccountEntity
 import com.socialsim.app.data.entity.CharacterEntity
@@ -278,7 +279,12 @@ class AutonomousAIActionEngine(
                 role = modelRole,
                 prompt = generationPrompt,
                 maxTokens = MAX_GENERATION_TOKENS,
-                contextSize = MODEL_CONTEXT_SIZE
+                contextSize = MODEL_CONTEXT_SIZE,
+                priority = if (character.isMajorCharacter) {
+                    LlamaGenerationPriority.MAJOR_CHARACTER
+                } else {
+                    LlamaGenerationPriority.NPC_AUTONOMY
+                }
             ).getOrThrow()
 
             val parsed = parseAction(generated)

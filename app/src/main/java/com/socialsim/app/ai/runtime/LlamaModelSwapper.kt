@@ -33,7 +33,10 @@ import kotlin.math.ceil
 
 enum class LlamaGenerationPriority {
     NORMAL,
-    DIRECT_MESSAGE
+    NPC_AUTONOMY,
+    MAJOR_CHARACTER,
+    DIRECT_MESSAGE,
+    ROLEPLAY
 }
 
 class LlamaModelSwapper(
@@ -63,6 +66,20 @@ class LlamaModelSwapper(
         private val nativeModelMutex = Mutex()
         private val requestAdmissionMutex = Mutex()
         private val directMessageWaiters = AtomicInteger(0)
+        private val majorCharacterWaiters = AtomicInteger(0)
+        private val roleplayWaiters = AtomicInteger(0)
+        private val activeRoleplaySessions = AtomicInteger(0)
+
+        fun isRoleplaySessionActive(): Boolean =
+            activeRoleplaySessions.get() > 0
+
+        fun setRoleplaySessionActive(active: Boolean) {
+            if (active) {
+                activeRoleplaySessions.incrementAndGet()
+            } else if (activeRoleplaySessions.get() > 0) {
+                activeRoleplaySessions.decrementAndGet()
+            }
+        }
 
         /*
          * These fields describe the one process-wide native model.
@@ -177,7 +194,11 @@ class LlamaModelSwapper(
          * request waiting in the same swapper's queue. The shared
          * admission gate still serializes all native access.
          */
-        if (priority == LlamaGenerationPriority.DIRECT_MESSAGE) {
+        if (
+            priority == LlamaGenerationPriority.DIRECT_MESSAGE ||
+            priority == LlamaGenerationPriority.MAJOR_CHARACTER ||
+            priority == LlamaGenerationPriority.ROLEPLAY
+        ) {
             val request = SwapRequest.Generate(
                 role = role,
                 prompt = prompt,
@@ -542,68 +563,69 @@ class LlamaModelSwapper(
         }
     }
 
-    /**
-     * True while at least one high-priority direct-message generation
-     * is waiting to acquire the process-wide native model.
-     */
-    fun hasPendingDirectMessageRequests(): Boolean {
-        return directMessageWaiters.get() > 0
+    /** True while a human DM request is waiting for native admission. */
+    fun hasPendingDirectMessageRequests(): Boolean =
+        directMessageWaiters.get() > 0
+
+    private fun shouldWaitForHigherPriority(
+        priority: LlamaGenerationPriority
+    ): Boolean {
+        val roleplayPending =
+            isRoleplaySessionActive() || roleplayWaiters.get() > 0
+
+        return when (priority) {
+            LlamaGenerationPriority.ROLEPLAY -> false
+            LlamaGenerationPriority.MAJOR_CHARACTER,
+            LlamaGenerationPriority.DIRECT_MESSAGE -> roleplayPending
+            LlamaGenerationPriority.NPC_AUTONOMY,
+            LlamaGenerationPriority.NORMAL ->
+                roleplayPending ||
+                    majorCharacterWaiters.get() > 0 ||
+                    directMessageWaiters.get() > 0
+        }
     }
 
     /**
-     * Acquires the one process-wide native model lock with DM priority.
-     *
-     * The native lock remains held for the complete block, including
-     * model switching and the synchronous llama.cpp generation call.
-     * A native call already in progress is never force-cancelled.
+     * Roleplay > Major Character/DM > NPC/normal. A synchronous native
+     * call already in progress is allowed to finish, but higher-priority
+     * waiters prevent lower-priority work from starting another call.
      */
     private suspend fun <T> withNativeModelLock(
         priority: LlamaGenerationPriority,
         block: suspend () -> T
     ): T {
-        val isDirectMessage =
-            priority == LlamaGenerationPriority.DIRECT_MESSAGE
-
-        if (isDirectMessage) {
-            directMessageWaiters.incrementAndGet()
+        when (priority) {
+            LlamaGenerationPriority.ROLEPLAY -> roleplayWaiters.incrementAndGet()
+            LlamaGenerationPriority.MAJOR_CHARACTER -> majorCharacterWaiters.incrementAndGet()
+            LlamaGenerationPriority.DIRECT_MESSAGE -> directMessageWaiters.incrementAndGet()
+            else -> Unit
         }
 
         var acquired = false
-
         try {
             while (!acquired) {
                 requestAdmissionMutex.withLock {
-                    if (
-                        !isDirectMessage &&
-                        directMessageWaiters.get() > 0
-                    ) {
+                    if (shouldWaitForHigherPriority(priority)) {
                         return@withLock
                     }
 
                     nativeModelMutex.lock()
 
-                    /*
-                     * A DM may have arrived while this normal request
-                     * was suspended waiting for nativeModelMutex.
-                     * Release immediately instead of starting autonomy.
-                     */
-                    if (
-                        !isDirectMessage &&
-                        directMessageWaiters.get() > 0
-                    ) {
+                    // Recheck after suspension before admitting this request.
+                    if (shouldWaitForHigherPriority(priority)) {
                         nativeModelMutex.unlock()
                     } else {
                         acquired = true
                     }
                 }
-
-                if (!acquired) {
-                    delay(8L)
-                }
+                if (!acquired) delay(8L)
             }
         } finally {
-            if (isDirectMessage) {
-                directMessageWaiters.decrementAndGet()
+            when (priority) {
+                LlamaGenerationPriority.ROLEPLAY -> roleplayWaiters.decrementAndGet()
+                LlamaGenerationPriority.MAJOR_CHARACTER -> majorCharacterWaiters.decrementAndGet()
+                LlamaGenerationPriority.DIRECT_MESSAGE -> directMessageWaiters.decrementAndGet()
+                else -> Unit
             }
         }
 
