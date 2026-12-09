@@ -609,8 +609,17 @@ private fun SocialSimApp(
         mutableStateOf(false)
     }
 
-    LaunchedEffect(appearanceCharacters, isMessagesConversationOpen, showRoleplayScene) {
-        if (!isMessagesConversationOpen && !showRoleplayScene) {
+    LaunchedEffect(
+        appearanceCharacters,
+        isMessagesConversationOpen,
+        showRoleplayScene,
+        showCharacterCreator
+    ) {
+        if (
+            !isMessagesConversationOpen &&
+            !showRoleplayScene &&
+            !showCharacterCreator
+        ) {
             appearanceCharacters.filter { it.isActive && !it.isPaused }.forEach { character ->
                 launch {
                     characterPresenceStore.observePresence(character.id).collect { presence ->

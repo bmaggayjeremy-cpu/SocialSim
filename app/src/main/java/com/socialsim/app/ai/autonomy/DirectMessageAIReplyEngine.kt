@@ -708,7 +708,7 @@ class DirectMessageAIReplyEngine(
             }
         }
 
-        output = closeTag.replace(output, "")
+        output = closeTag.replace(output, " ")
         output = Regex("(?i)<\\s*/?\\s*think\\b[^>]*$").replace(output, "")
         return output.trim()
     }
@@ -726,6 +726,9 @@ class DirectMessageAIReplyEngine(
             .split(Regex("""\s*(?:\|\|\|?|\n+)\s*"""))
             .mapNotNull { part ->
                 cleanReply(part)?.take(300)?.ifBlank { null }
+            }
+            .distinctBy { bubble ->
+                bubble.lowercase().replace(Regex("""[^\p{L}\p{N}]"""), "")
             }
             .take(3)
 

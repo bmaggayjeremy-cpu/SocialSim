@@ -245,7 +245,12 @@ fun AccountProfileScreen(
         mutableStateOf<String?>(null)
     }
 
-    LaunchedEffect(accountId, linkedCharacter?.id, isHumanProfile) {
+    LaunchedEffect(
+        accountId,
+        linkedCharacter?.id,
+        linkedCharacter?.updatedAt,
+        isHumanProfile
+    ) {
         banner = null
 
         banner = try {

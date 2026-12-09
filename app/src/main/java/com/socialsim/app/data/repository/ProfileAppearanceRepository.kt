@@ -175,8 +175,6 @@ class ProfileAppearanceRepository(
             ?: throw IllegalArgumentException("The character could not be found.")
         val link = database.characterAccountLinkDao().getByCharacterId(characterId)
             ?: throw IllegalStateException("The character has no linked AI account.")
-        if (!character.profileMediaId.isNullOrBlank()) return character
-
         val media = withContext(Dispatchers.IO) {
             if (!profileDirectory.exists()) {
                 check(profileDirectory.mkdirs()) {
@@ -206,7 +204,9 @@ class ProfileAppearanceRepository(
             return database.withTransaction {
                 val latest = database.characterDao().getById(characterId)
                     ?: throw IllegalArgumentException("The character could not be found.")
-                if (!latest.profileMediaId.isNullOrBlank()) {
+                val existingPath = latest.profileMediaId
+                    ?.let { database.mediaReferenceDao().getById(it)?.localUri }
+                if (!existingPath.isNullOrBlank() && File(existingPath).isFile) {
                     File(media.localUri).delete()
                     return@withTransaction latest
                 }
@@ -268,6 +268,11 @@ class ProfileAppearanceRepository(
                     entry.put("bannerMimeType", banner.mimeType)
                     entry.put("bannerUpdatedAt", banner.updatedAt)
                 }
+            }
+            database.characterDao().getById(characterId)?.let { character ->
+                database.characterDao().update(
+                    character.copy(updatedAt = System.currentTimeMillis())
+                )
             }
             return getCharacterBanner(characterId) ?: banner
         } catch (exception: Exception) {
