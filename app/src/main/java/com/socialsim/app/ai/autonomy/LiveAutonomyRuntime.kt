@@ -321,10 +321,12 @@ object LiveAutonomyRuntime {
                         }
                     }
 
-                    // A queued wake-up interrupts this delay without cancelling a cycle.
+                    // Keep the foreground feed lively while retaining a brief
+                    // cooldown for mobile CPU, thermals, and battery.
+                    // New-post and DM wake-ups still interrupt this wait immediately.
                     waitMillis = Random.nextLong(
-                        25_000L,
-                        45_001L
+                        8_000L,
+                        15_001L
                     )
                 }
             }
