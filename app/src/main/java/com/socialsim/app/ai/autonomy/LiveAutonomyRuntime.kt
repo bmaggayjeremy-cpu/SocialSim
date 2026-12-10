@@ -583,7 +583,13 @@ object LiveAutonomyRuntime {
             return queuedOrProcessing ||
                 modelSwapper.hasPendingDirectMessageRequests()
         }
-                private suspend fun processDmTrigger(
+
+        private fun shouldPauseBackgroundWork(): Boolean =
+            com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive() ||
+                com.socialsim.app.ai.runtime.LlamaModelSwapper.hasPendingHighPriorityRequests() ||
+                hasPendingDmWork()
+
+        private suspend fun processDmTrigger(
             characterId: String,
             trigger: DmTrigger
         ) {
@@ -759,8 +765,8 @@ object LiveAutonomyRuntime {
         private suspend fun runOneCycle() {
             cycleMutex.withLock {
                 try {
-                    if (com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive()) {
-                        LiveAutonomyRuntime.updateStatus("Roleplay active — background autonomy paused.")
+                    if (shouldPauseBackgroundWork()) {
+                        LiveAutonomyRuntime.updateStatus("Foreground AI task pending — background autonomy paused.")
                         return@withLock
                     }
 
@@ -850,11 +856,7 @@ object LiveAutonomyRuntime {
                             return@withLock
                         }
 
-                        if (com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive()) {
-                            return@withLock
-                        }
-
-                        if (hasPendingDmWork()) {
+                        if (shouldPauseBackgroundWork()) {
                             return@withLock
                         }
 
@@ -883,7 +885,7 @@ object LiveAutonomyRuntime {
                      * A DM may have arrived during the sweep. Let its
                      * dedicated actor finish before starting feed work.
                      */
-                    if (hasPendingDmWork()) {
+                    if (shouldPauseBackgroundWork()) {
                         return@withLock
                     }
 
@@ -903,7 +905,7 @@ object LiveAutonomyRuntime {
                                 return@withLock
                             }
 
-                            if (hasPendingDmWork()) {
+                            if (shouldPauseBackgroundWork()) {
                                 pendingMediaPostReaction.set(true)
                                 return@withLock
                             }
@@ -947,7 +949,7 @@ object LiveAutonomyRuntime {
                         return@withLock
                     }
 
-                    if (hasPendingDmWork()) {
+                    if (shouldPauseBackgroundWork()) {
                         return@withLock
                     }
 
@@ -960,8 +962,7 @@ object LiveAutonomyRuntime {
 
                     for (character in cycleEligible) {
                         if (!settingsStore.settings.first().isEnabled) return@withLock
-                        if (com.socialsim.app.ai.runtime.LlamaModelSwapper.isRoleplaySessionActive()) return@withLock
-                        if (hasPendingDmWork()) return@withLock
+                        if (shouldPauseBackgroundWork()) return@withLock
 
                         val latestCharacter = database.characterDao().getById(character.id)
                         if (
@@ -1033,7 +1034,7 @@ object LiveAutonomyRuntime {
                      * that completed a social action, then mark them Away.
                      */
                     for (character in actedCharacters.values) {
-                        if (hasPendingDmWork() || !settingsStore.settings.first().isEnabled) {
+                        if (shouldPauseBackgroundWork() || !settingsStore.settings.first().isEnabled) {
                             return@withLock
                         }
                         try {
@@ -1065,7 +1066,7 @@ object LiveAutonomyRuntime {
                 private suspend fun replyPendingMessages(
             characterId: String
         ) {
-            if (hasPendingDmWork()) {
+            if (shouldPauseBackgroundWork()) {
                 return
             }
 

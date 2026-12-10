@@ -359,9 +359,10 @@ class DirectMessageAIReplyEngine(
             append("Understand casual greetings and texting styles such as heyy, sup, and yo naturally; ")
             append("minor typos are not a problem. Only ask what they mean if the message is genuinely unreadable. ")
             append("Keep it warm, grounded, brief, and true to your personality. ")
-            append("Usually send one short bubble. If you split a thought into 2 or 3 texts, make them one connected train of thought: each bubble must naturally continue the previous one. ")
-            append("For example, greet once, add a related detail, then ask a natural question. Never restart the conversation, repeat the greeting, or send unrelated sentences. ")
-            append("Separate connected bubbles exactly with ||| and never send more than 3. Output only message text and separators. ")
+            append("Default to exactly ONE natural bubble for simple greetings, acknowledgements, and short messages. ")
+            append("Use a second bubble only when it adds a genuinely new thought that cannot fit naturally in the first. Never send a third bubble unless the user clearly needs a multi-part answer. ")
+            append("Never repeat a greeting, question, or idea. Do not append stray one-word greetings or sign-offs. ")
+            append("If two bubbles are used, they must read as one connected train of thought, not separate replies. Separate them with |||. Output only message text and separators. ")
             append("No asterisk actions, stage directions, narration, or signatures. ")
             append("Never mention AI, bots, acting, roleplay, or being in character.")
         }.take(MAX_PROMPT_CHARACTERS)
@@ -440,7 +441,10 @@ class DirectMessageAIReplyEngine(
             }
         }
 
-        val replyBubbles = cleanReplyBubbles(generated) ?: run {
+        val replyBubbles = cleanReplyBubbles(
+            generatedText = generated,
+            incomingMessage = candidate.message.content
+        ) ?: run {
             typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "The model returned empty or unusable reply text.")
             return false
         }
@@ -718,7 +722,8 @@ class DirectMessageAIReplyEngine(
      * between bubbles; line breaks are also accepted as a safe fallback.
      */
     private fun cleanReplyBubbles(
-        generatedText: String
+        generatedText: String,
+        incomingMessage: String
     ): List<String>? {
         val sanitizedText = stripThinkingMarkup(generatedText)
         val parts = sanitizedText
@@ -732,7 +737,44 @@ class DirectMessageAIReplyEngine(
             }
             .take(3)
 
-        return if (parts.isEmpty()) null else parts
+        if (parts.isEmpty()) return null
+
+        val simpleGreeting = Regex(
+            """(?i)^(?:hi+|hey+|hello+|yo+|sup+|waz+u+p+|what'?s\s+up)[.!?,\s]*$"""
+        ).matches(incomingMessage.trim())
+
+        if (simpleGreeting) {
+            // Small greetings should never trigger a three-message monologue.
+            var first = parts.first()
+                .replace(Regex("""(?i)[\s,;:—-]+(?:yo|sup|hey|hi)[.!?]*$"""), "")
+                .trim()
+
+            // Keep a single natural question when a small greeting produced
+            // multiple near-duplicate questions in the same bubble.
+            if (first.count { it == '?' } > 1) {
+                val lastQuestion = first.lastIndexOf('?')
+                val previousQuestion = first.lastIndexOf('?', lastQuestion - 1)
+                if (previousQuestion >= 0) {
+                    val greetingPrefix = Regex(
+                        """(?i)^(?:hey|hi|hello|yo|sup)[!,. ]+"""
+                    ).find(first)?.value.orEmpty()
+                    val finalQuestion = first.substring(previousQuestion + 1).trim()
+                    if (finalQuestion.contains("?")) {
+                        first = (greetingPrefix + finalQuestion).trim()
+                    }
+                }
+            }
+
+            return listOf(first).filter { it.isNotBlank() }
+        }
+
+        // A second question after an already-questioning first bubble is usually repetition.
+        val firstBubble = parts.first()
+        return if (firstBubble.contains("?")) {
+            listOf(firstBubble)
+        } else {
+            parts.take(2)
+        }
     }
 
     /**

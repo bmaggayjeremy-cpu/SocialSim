@@ -104,6 +104,28 @@ object LlamaCppBridge {
         return LlamaNativeGenerationResult(output, stage, message, timedOut)
     }
 
+    /**
+     * Requests a cooperative abort of an active lower-priority decode.
+     * This is an atomic native flag and is safe to request from the UI thread.
+     */
+    fun requestPreemption(modelHandle: Long) {
+        if (!libraryLoaded || modelHandle == 0L) return
+        try {
+            nativeRequestPreemption(modelHandle)
+        } catch (_: LinkageError) {
+            // Older native libraries simply continue until their normal deadline.
+        }
+    }
+
+    fun clearPreemption(modelHandle: Long) {
+        if (!libraryLoaded || modelHandle == 0L) return
+        try {
+            nativeClearPreemption(modelHandle)
+        } catch (_: LinkageError) {
+            // The next native generation also resets its preemption flag.
+        }
+    }
+
     fun unloadModel(modelHandle: Long) {
         requireWorkerThread()
         check(libraryLoaded) { "Native AI library is not initialized." }
@@ -117,5 +139,7 @@ object LlamaCppBridge {
 
     private external fun nativeLoadModel(absoluteModelPath: String, contextSize: Int, threadCount: Int): Long
     private external fun nativeGenerate(modelHandle: Long, prompt: String, maxTokens: Int): String
+    private external fun nativeRequestPreemption(modelHandle: Long)
+    private external fun nativeClearPreemption(modelHandle: Long)
     private external fun nativeUnloadModel(modelHandle: Long)
 }

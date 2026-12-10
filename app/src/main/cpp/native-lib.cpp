@@ -67,6 +67,7 @@ struct ModelState {
     std::mutex generationMutex;
     std::atomic<int64_t> deadlineNanos{0};
     std::atomic<bool> abortCallbackFired{false};
+    std::atomic<bool> preemptRequested{false};
     std::atomic<uint64_t> abortCallbackCalls{0};
     std::atomic<int64_t> decodeStartNanos{0};
     std::atomic<int64_t> decodeStartCpuNanos{0};
@@ -161,8 +162,9 @@ bool abortOnDeadline(void* data) {
     }
     const int64_t deadline = state->deadlineNanos.load(std::memory_order_relaxed);
     const bool expired = deadline > 0 && now >= deadline;
-    if (expired) state->abortCallbackFired.store(true, std::memory_order_relaxed);
-    return expired;
+    const bool preempted = state->preemptRequested.load(std::memory_order_relaxed);
+    if (expired || preempted) state->abortCallbackFired.store(true, std::memory_order_relaxed);
+    return expired || preempted;
 }
 std::shared_ptr<ModelState> findModel(jlong handle) {
     std::lock_guard<std::mutex> lock(registryMutex);
@@ -443,6 +445,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         ~ResetDeadline() {
             state->progressSink.store(nullptr, std::memory_order_release);
             state->deadlineNanos.store(0, std::memory_order_relaxed);
+            state->preemptRequested.store(false, std::memory_order_relaxed);
         }
     } reset{state.get()};
 
@@ -474,12 +477,19 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
 
     Stage stage = Stage::TOKENIZING;
     auto expired = [&] { return nowNanos() >= deadline; };
+    auto preempted = [&] {
+        return state->preemptRequested.load(std::memory_order_relaxed);
+    };
     auto fail = [&](const std::string& msg, bool timeout = false) {
         stage = timeout ? Stage::TIMED_OUT : Stage::ERROR;
         if (timeout) progress.publish("TIMED_OUT " + msg);
         const std::string detailed = msg + " | " + timingSummary();
         LOG_ERROR("Generation %s: %s", stageName(stage), detailed.c_str());
         return resultJson(env, false, timeout, stageName(stage), detailed, "");
+    };
+    auto preemptionFailure = [&] {
+        progress.publish("PREEMPTED_BY_HIGH_PRIORITY");
+        return fail("Native generation preempted by a higher-priority foreground request.", false);
     };
     try {
         progress.publish("CHAT_FORMATTING");
@@ -573,6 +583,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
 
         progress.publish("TOKENIZING");
         if (formattedPrompt.size() > static_cast<size_t>(INT32_MAX)) return fail("Prompt exceeds tokenizer limits.");
+        if (preempted()) return preemptionFailure();
         if (expired()) return fail("Deadline reached before tokenization.", true);
         const int32_t length = static_cast<int32_t>(formattedPrompt.size());
         const int32_t needed = -llama_tokenize(state->vocab, formattedPrompt.c_str(), length, nullptr, 0, true, true);
@@ -584,6 +595,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         tokens.resize(static_cast<size_t>(count));
         promptTokenCount = count;
         progress.publish("TOKENIZING nTokens=" + std::to_string(count));
+        if (preempted()) return preemptionFailure();
         if (expired()) return fail("Deadline reached during tokenization.", true);
 
         const uint32_t ctx = llama_n_ctx(state->context);
@@ -604,6 +616,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         const int32_t chunkCapacity = static_cast<int32_t>(batch);
         const int32_t chunkCount = (count + chunkCapacity - 1) / chunkCapacity;
         for (int32_t chunkIndex = 0; chunkIndex < chunkCount; ++chunkIndex) {
+            if (preempted()) return preemptionFailure();
             if (expired()) return fail("Prompt prefill exceeded the 90-second native deadline.", true);
             const int32_t tokenOffset = chunkIndex * chunkCapacity;
             const int32_t chunkTokens = std::min(chunkCapacity, count - tokenOffset);
@@ -622,6 +635,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             );
             if (promptStatus != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
+                if (preempted()) return preemptionFailure();
                 if (expired()) return fail("Prompt decode exceeded the 90-second native deadline.", true);
                 return fail(
                     "llama_decode(prompt chunk " + std::to_string(chunkIndex + 1) +
@@ -652,6 +666,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         generatedTimerStarted = true;
         for (int32_t i = 0; i < limit; ++i) {
             progress.publish("TOKEN_GEN " + std::to_string(i + 1) + "/" + std::to_string(limit));
+            if (preempted()) return preemptionFailure();
             if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
             stage = Stage::SAMPLING;
             progress.publish("SAMPLING");
@@ -669,6 +684,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             ++generatedTokenCount;
             output += piece;
             if (i + 1 >= limit) break;
+            if (preempted()) return preemptionFailure();
             if (expired()) return fail("Native generation exceeded the 90-second deadline.", true);
             stage = Stage::TOKEN_LOOP;
             // Each generated token produces logits for the next sample.
@@ -679,6 +695,7 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
             );
             if (status != 0) {
                 if (state->abortCallbackFired.load(std::memory_order_relaxed)) progress.publish("ABORT_CALLBACK_FIRED");
+                if (preempted()) return preemptionFailure();
                 if (expired()) return fail("Token decode exceeded the 90-second native deadline.", true);
                 return fail("llama_decode(token) returned status " + std::to_string(status) + ".");
             }
@@ -690,8 +707,32 @@ Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeGenerate(
         return resultJson(env, true, false, stageName(stage),
             "Generation completed at token limit. | " + timingSummary(), stripThinkingBlocks(output));
     } catch (const std::exception& e) {
+        if (preempted()) return preemptionFailure();
         return fail(std::string("Native exception: ") + e.what(), expired());
-    } catch (...) { return fail("Unknown native generation failure.", expired()); }
+    } catch (...) {
+        if (preempted()) return preemptionFailure();
+        return fail("Unknown native generation failure.", expired());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeRequestPreemption(
+    JNIEnv*, jobject, jlong handle) {
+    auto state = findModel(handle);
+    if (state) {
+        state->preemptRequested.store(true, std::memory_order_relaxed);
+        LOG_INFO("Requested cooperative preemption for native model handle %lld.",
+            static_cast<long long>(handle));
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_socialsim_app_ai_runtime_LlamaCppBridge_nativeClearPreemption(
+    JNIEnv*, jobject, jlong handle) {
+    auto state = findModel(handle);
+    if (state) {
+        state->preemptRequested.store(false, std::memory_order_relaxed);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL

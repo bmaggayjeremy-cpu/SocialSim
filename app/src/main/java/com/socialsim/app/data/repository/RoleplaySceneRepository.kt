@@ -271,27 +271,24 @@ class RoleplaySceneRepository(
                 )
             }
 
-        val currentInstruction = if (openingScene) {
+        val currentInstruction = (if (openingScene) {
             """
-            Begin the roleplay scene.
-
-            Establish the setting naturally using the invitation's
-            activity and location.
-
-            Describe what your character is doing and then provide
-            their opening dialogue.
-
-            Do not control the user's character.
+            Begin the roleplay scene immediately.
+            In 2–4 concise sentences, establish the invited activity and location,
+            describe your character's first natural action, and give one short
+            spoken line that invites the user into the scene.
+            Do not control or write dialogue for the user's character.
             """.trimIndent()
         } else {
             """
-            Continue the roleplay from the latest user contribution.
-
-            Respond naturally as your character.
-            React to what the user actually wrote.
-            Do not decide the user's next actions or dialogue.
+            Continue directly from the latest user contribution.
+            Respond naturally as your character in a concise scene turn.
+            React only to what the user actually said or did.
+            Never decide the user's thoughts, feelings, actions, or dialogue.
             """.trimIndent()
-        }
+        }) + "
+
+/no_think"
 
         val interactionContext = """
             DEDICATED ROLEPLAY SCENE
@@ -350,13 +347,13 @@ class RoleplaySceneRepository(
             recentMessages = promptMessages,
             interactionContext = interactionContext,
             maximumRecentMessages = MAX_RECENT_TURNS,
-            maximumMemoriesPerLayer = 10
+            maximumMemoriesPerLayer = 4
         )
 
         val rawResponse = modelSwapper.generate(
             role = ModelRole.ROLEPLAY,
             prompt = prompt,
-            maxTokens = 420,
+            maxTokens = 180,
             contextSize = 2048,
             priority = com.socialsim.app.ai.runtime.LlamaGenerationPriority.ROLEPLAY
         ).getOrElse { error ->

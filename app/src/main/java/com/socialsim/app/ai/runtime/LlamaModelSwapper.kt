@@ -70,14 +70,40 @@ class LlamaModelSwapper(
         private val roleplayWaiters = AtomicInteger(0)
         private val activeRoleplaySessions = AtomicInteger(0)
 
+        @Volatile private var activeGenerationPriority: LlamaGenerationPriority? = null
+        @Volatile private var nativeGenerationActive = false
+
         fun isRoleplaySessionActive(): Boolean =
             activeRoleplaySessions.get() > 0
 
         fun setRoleplaySessionActive(active: Boolean) {
             if (active) {
                 activeRoleplaySessions.incrementAndGet()
+                requestPreemptionIfNeeded(LlamaGenerationPriority.ROLEPLAY)
             } else if (activeRoleplaySessions.get() > 0) {
                 activeRoleplaySessions.decrementAndGet()
+            }
+        }
+
+        private fun priorityRank(priority: LlamaGenerationPriority): Int =
+            when (priority) {
+                LlamaGenerationPriority.ROLEPLAY -> 0
+                LlamaGenerationPriority.DIRECT_MESSAGE -> 1
+                LlamaGenerationPriority.MAJOR_CHARACTER -> 2
+                LlamaGenerationPriority.NPC_AUTONOMY -> 3
+                LlamaGenerationPriority.NORMAL -> 4
+            }
+
+        private fun requestPreemptionIfNeeded(incomingPriority: LlamaGenerationPriority) {
+            val runningPriority = activeGenerationPriority ?: return
+            if (
+                nativeGenerationActive &&
+                priorityRank(incomingPriority) < priorityRank(runningPriority)
+            ) {
+                val handle = activeModelHandle
+                if (handle != 0L) {
+                    LlamaCppBridge.requestPreemption(handle)
+                }
             }
         }
 
@@ -94,7 +120,7 @@ class LlamaModelSwapper(
          * They may only be read or changed while nativeModelMutex
          * is held.
          */
-        private var activeModelHandle = 0L
+        @Volatile private var activeModelHandle = 0L
         private var activeModelRole: ModelRole? = null
         private var activeModelPath: String? = null
         private var activeModelName: String? = null
@@ -507,12 +533,29 @@ class LlamaModelSwapper(
                  * Another swapper cannot unload or replace this handle
                  * until native generation has returned.
                  */
-                val nativeResult = withContext(Dispatchers.IO) {
-                    LlamaCppBridge.generate(
-                        modelHandle = activeModelHandle,
-                        prompt = request.prompt,
-                        maxTokens = request.maxTokens
+                if (shouldWaitForHigherPriority(request.priority)) {
+                    throw IllegalStateException(
+                        "Background generation yielded to a higher-priority foreground request."
                     )
+                }
+
+                nativeGenerationActive = true
+                val nativeResult = try {
+                    // Close the race where a foreground request arrived while the
+                    // background model was loading, before native decoding began.
+                    if (shouldWaitForHigherPriority(request.priority)) {
+                        LlamaCppBridge.requestPreemption(activeModelHandle)
+                    }
+                    withContext(Dispatchers.IO) {
+                        LlamaCppBridge.generate(
+                            modelHandle = activeModelHandle,
+                            prompt = request.prompt,
+                            maxTokens = request.maxTokens
+                        )
+                    }
+                } finally {
+                    nativeGenerationActive = false
+                    LlamaCppBridge.clearPreemption(activeModelHandle)
                 }
 
                 updateStatus(
@@ -526,6 +569,19 @@ class LlamaModelSwapper(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (exception: Exception) {
+                if (exception.message?.contains(
+                        "preempted by a higher-priority foreground request",
+                        ignoreCase = true
+                    ) == true
+                ) {
+                    updateStatus(
+                        LlamaRuntimeState.MODEL_LOADED,
+                        "Background generation yielded to a foreground request.",
+                        activeModelName
+                    )
+                    throw exception
+                }
+
                 if (serverSettings.enabled) {
                     try {
                         updateStatus(
@@ -583,8 +639,9 @@ class LlamaModelSwapper(
 
         return when (priority) {
             LlamaGenerationPriority.ROLEPLAY -> false
-            LlamaGenerationPriority.MAJOR_CHARACTER,
             LlamaGenerationPriority.DIRECT_MESSAGE -> roleplayPending
+            LlamaGenerationPriority.MAJOR_CHARACTER ->
+                roleplayPending || directMessageWaiters.get() > 0
             LlamaGenerationPriority.NPC_AUTONOMY,
             LlamaGenerationPriority.NORMAL ->
                 roleplayPending ||
@@ -594,9 +651,9 @@ class LlamaModelSwapper(
     }
 
     /**
-     * Roleplay > Major Character/DM > NPC/normal. A synchronous native
-     * call already in progress is allowed to finish, but higher-priority
-     * waiters prevent lower-priority work from starting another call.
+     * Roleplay > user DM > Major Character background > NPC/normal.
+     * Higher-priority requests ask llama.cpp to abort a lower-priority
+     * decode through its existing native abort callback, then take the lock.
      */
     private suspend fun <T> withNativeModelLock(
         priority: LlamaGenerationPriority,
@@ -608,6 +665,7 @@ class LlamaModelSwapper(
             LlamaGenerationPriority.DIRECT_MESSAGE -> directMessageWaiters.incrementAndGet()
             else -> Unit
         }
+        requestPreemptionIfNeeded(priority)
 
         var acquired = false
         try {
@@ -637,9 +695,12 @@ class LlamaModelSwapper(
             }
         }
 
+        val previousPriority = activeGenerationPriority
+        activeGenerationPriority = priority
         try {
             return block()
         } finally {
+            activeGenerationPriority = previousPriority
             nativeModelMutex.unlock()
         }
     }

@@ -164,14 +164,12 @@ fun RoleplaySceneScreen(
         it.session.id == selectedSessionId
     }
 
-    DisposableEffect(selectedSessionId) {
-        if (selectedSessionId != null) {
-            com.socialsim.app.ai.runtime.LlamaModelSwapper.setRoleplaySessionActive(true)
-        }
+    DisposableEffect(Unit) {
+        // Pause autonomy as soon as the Roleplay destination opens,
+        // including while the user is choosing an accepted invitation.
+        com.socialsim.app.ai.runtime.LlamaModelSwapper.setRoleplaySessionActive(true)
         onDispose {
-            if (selectedSessionId != null) {
-                com.socialsim.app.ai.runtime.LlamaModelSwapper.setRoleplaySessionActive(false)
-            }
+            com.socialsim.app.ai.runtime.LlamaModelSwapper.setRoleplaySessionActive(false)
         }
     }
 

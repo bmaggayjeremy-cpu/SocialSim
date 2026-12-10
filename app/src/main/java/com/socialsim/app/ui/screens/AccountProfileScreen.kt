@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +79,7 @@ import com.socialsim.app.data.repository.PostViewStore
 import com.socialsim.app.data.repository.PostBookmarkStore
 import com.socialsim.app.ui.components.PostBookmarkButton
 import com.socialsim.app.ui.components.CharacterPresenceIndicator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -139,9 +141,23 @@ fun AccountProfileScreen(
     val accounts by followRepository.allAccounts
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    var accountLookupTimedOut by remember(accountId) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(accountId) {
+        accountLookupTimedOut = false
+        delay(5_000L)
+        accountLookupTimedOut = true
+    }
+
     val account = accounts.firstOrNull {
         it.id == accountId && it.isActive
     }
+
+    val isAccountLoading = account == null &&
+        accounts.isEmpty() &&
+        !accountLookupTimedOut
 
     val activeAccountId by activeIdentityStore.activeAccountId
         .collectAsStateWithLifecycle(initialValue = null)
@@ -351,11 +367,11 @@ fun AccountProfileScreen(
 
     val displayName = linkedCharacter?.displayName
         ?: account?.displayName
-        ?: "Account unavailable"
+        ?: if (isAccountLoading) "Loading profile…" else "Account unavailable"
 
     val username = linkedCharacter?.username
         ?: account?.username
-        ?: "unknown"
+        ?: if (isAccountLoading) "loading" else "unknown"
 
     val bio = linkedCharacter?.bio
         ?.takeIf { it.isNotBlank() }
@@ -407,7 +423,26 @@ fun AccountProfileScreen(
             color = AccountProfileDivider
         )
 
-        if (account == null) {
+        if (account == null && isAccountLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        "Loading profile…",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+        } else if (account == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
