@@ -286,9 +286,7 @@ class RoleplaySceneRepository(
             React only to what the user actually said or did.
             Never decide the user's thoughts, feelings, actions, or dialogue.
             """.trimIndent()
-        }) + "
-
-/no_think"
+        }) + "\n/no_think"
 
         val interactionContext = """
             DEDICATED ROLEPLAY SCENE
