@@ -48,10 +48,10 @@ class LlamaModelSwapper(
         private const val BUFFER_SIZE = 1024 * 1024
 
         private const val GIB = 1024L * 1024L * 1024L
-        private const val MINIMUM_RAM_HEADROOM = 1024L * 1024L * 1024L
+        private const val MINIMUM_RAM_HEADROOM = 128L * 1024L * 1024L
         private const val MINIMUM_DISK_HEADROOM = 128L * 1024L * 1024L
 
-        private const val MODEL_RAM_MULTIPLIER = 1.15
+        private const val MODEL_RAM_MULTIPLIER = 1.20
         private const val DEFAULT_CONTEXT_SIZE = 2048
         private const val MAX_DEFAULT_THREADS = 4
 
@@ -287,6 +287,26 @@ class LlamaModelSwapper(
         )
 
         completion.await()
+    }
+
+    /**
+     * Releases a cached Major Character or NPC model before Roleplay
+     * performs its RAM check. This uses ROLEPLAY priority so the
+     * active Roleplay session cannot deadlock behind its own priority gate.
+     * If the Roleplay model is already loaded, it remains pinned.
+     */
+    suspend fun prepareRoleplayModel() {
+        check(!closed.get()) {
+            "The model manager has been shut down."
+        }
+
+        withContext(Dispatchers.IO) {
+            withNativeModelLock(LlamaGenerationPriority.ROLEPLAY) {
+                if (activeModelRole != ModelRole.ROLEPLAY) {
+                    unloadActiveModelInternal()
+                }
+            }
+        }
     }
 
     /**

@@ -1012,7 +1012,10 @@ object LiveAutonomyRuntime {
                         if (actionResult.performed) {
                             actedCharacters[character.id] = character
                             LiveAutonomyRuntime.updateStatus("${character.displayName}: ${actionResult.actionType} completed — ${actionResult.detail}")
-                            if (actionResult.actionType in setOf("POST", "COMMENT", "REPOST")) {
+                            if (
+                                actionResult.shouldNotifyUser &&
+                                actionResult.actionType == "COMMENT"
+                            ) {
                                 try {
                                     SocialNotificationManager.notifyCharacterActivity(
                                         characterName = character.displayName,

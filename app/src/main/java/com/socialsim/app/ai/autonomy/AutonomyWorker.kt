@@ -648,10 +648,8 @@ class AutonomyWorker(
 
                 if (
                     actionResult.performed &&
-                    (
-                        actionResult.actionType == "POST" ||
-                            actionResult.actionType == "COMMENT"
-                        )
+                    actionResult.shouldNotifyUser &&
+                    actionResult.actionType == "COMMENT"
                 ) {
                     SocialNotificationManager.notifyCharacterActivity(
                         characterName = character.displayName,

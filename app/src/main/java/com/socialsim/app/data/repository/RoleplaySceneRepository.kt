@@ -98,6 +98,15 @@ class RoleplaySceneRepository(
         }
     }
 
+    /**
+     * Unload any cached social model before Roleplay attempts to load
+     * Alice-Qwen3-4B. The Roleplay screen calls this immediately on entry,
+     * before a scene can start or the model RAM check can run.
+     */
+    suspend fun prepareForRoleplay() {
+        modelSwapper.prepareRoleplayModel()
+    }
+
     suspend fun startSession(
         sessionId: String
     ) {

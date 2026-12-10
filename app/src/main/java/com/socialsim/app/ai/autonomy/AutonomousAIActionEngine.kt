@@ -59,7 +59,8 @@ class AutonomousAIActionEngine(
     data class AutonomousActionResult(
         val actionType: String,
         val performed: Boolean,
-        val detail: String
+        val detail: String,
+        val shouldNotifyUser: Boolean = false
     )
 
     private data class RelationshipSignal(
@@ -1646,6 +1647,14 @@ class AutonomousAIActionEngine(
         interactionDao.insertCommentAndUpdateCount(comment)
         recordAutonomyPostView(parentPost.id)
 
+        val parentAuthorAccount =
+            accountDao.getById(parentPost.authorAccountId)
+
+        val shouldNotifyUser =
+            parentAuthorAccount?.isActive == true &&
+                parentAuthorAccount.accountType.trim().uppercase(Locale.ROOT) in
+                    setOf("MAIN", "ALT")
+
         val targetCharacterId =
             parentPost.authorCharacterId
                 ?: linkDao.getByAccountId(parentPost.authorAccountId)
@@ -1678,7 +1687,8 @@ class AutonomousAIActionEngine(
         return AutonomousActionResult(
             actionType = "COMMENT",
             performed = true,
-            detail = "Published a character-specific comment."
+            detail = "Published a character-specific comment.",
+            shouldNotifyUser = shouldNotifyUser
         )
     }
 

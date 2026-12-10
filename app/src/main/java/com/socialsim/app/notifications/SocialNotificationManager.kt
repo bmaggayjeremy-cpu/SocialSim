@@ -94,14 +94,13 @@ object SocialNotificationManager {
         reply: String,
         notificationKey: String
     ) {
-        val decisionText =
-            if (accepted) "accepted your invitation"
-            else "declined your invitation"
+        // Only accepted Roleplay invitations generate an external alert.
+        if (!accepted) return
 
         postNotification(
             channelId = CHANNEL_INVITATIONS,
             notificationKey = notificationKey,
-            title = "$characterName $decisionText",
+            title = "$characterName accepted your invitation",
             body = reply
         )
     }
@@ -112,18 +111,17 @@ object SocialNotificationManager {
         detail: String,
         notificationKey: String
     ) {
-        val activityLabel = when (
-            activityType.trim().uppercase()
-        ) {
-            "POST" -> "New post"
-            "COMMENT" -> "New comment"
-            else -> "Character activity"
+        // Android activity pop-ups are reserved for comments on the
+        // user's own post or replies to the user's own comment.
+        // Posts, likes, reposts, and other timeline activity stay in-app.
+        if (!activityType.trim().equals("COMMENT", ignoreCase = true)) {
+            return
         }
 
         postNotification(
             channelId = CHANNEL_ACTIVITY,
             notificationKey = notificationKey,
-            title = "$activityLabel from $characterName",
+            title = "New comment from $characterName",
             body = detail
         )
     }

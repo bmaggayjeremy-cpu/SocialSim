@@ -110,6 +110,10 @@ fun RoleplaySceneScreen(
         mutableStateOf(false)
     }
 
+    var isRoleplayPrepared by remember {
+        mutableStateOf(false)
+    }
+
     var errorMessage by remember {
         mutableStateOf<String?>(null)
     }
@@ -173,6 +177,18 @@ fun RoleplaySceneScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        try {
+            // The session lock was activated by DisposableEffect above.
+            // Unload Major/NPC GGUF memory before any Roleplay RAM check.
+            repository.prepareForRoleplay()
+            isRoleplayPrepared = true
+        } catch (exception: Exception) {
+            errorMessage = exception.message
+                ?: "Could not prepare the dedicated Roleplay model."
+        }
+    }
+
     LaunchedEffect(selectedSessionId) {
         turns = emptyList()
 
@@ -184,9 +200,13 @@ fun RoleplaySceneScreen(
         }
     }
 
-    LaunchedEffect(selectedSessionId) {
+    LaunchedEffect(selectedSessionId, isRoleplayPrepared) {
         val sessionId = selectedSessionId
             ?: return@LaunchedEffect
+
+        if (!isRoleplayPrepared) {
+            return@LaunchedEffect
+        }
 
         isBusy = true
         errorMessage = null

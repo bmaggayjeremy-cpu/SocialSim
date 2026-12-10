@@ -14,6 +14,7 @@ import com.socialsim.app.data.model.CharacterPresence
 import com.socialsim.app.data.repository.CharacterPresenceStore
 import com.socialsim.app.data.repository.DirectMessageTypingStore
 import com.socialsim.app.data.repository.MemoryRepository
+import com.socialsim.app.notifications.SocialNotificationManager
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -628,8 +629,16 @@ class DirectMessageAIReplyEngine(
             }
         }
 
-        if (replySaved) typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, null)
-        else typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "A reply was generated but could not be saved, or the message was already handled.")
+        if (replySaved) {
+            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, null)
+            SocialNotificationManager.notifyIncomingMessage(
+                senderName = latestCharacter.displayName,
+                messagePreview = replyBubbles.joinToString(" ").take(180),
+                notificationKey = "ai_dm_${candidate.conversationId}_${candidate.message.id}"
+            )
+        } else {
+            typingStore.setStatus(candidate.conversationId, candidate.aiAccountId, "A reply was generated but could not be saved, or the message was already handled.")
+        }
         return replySaved
     }
 
